@@ -1,0 +1,31 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (x86_64-pc-windows-gnu)
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu
+          rustup default stable-x86_64-pc-windows-gnu
+      - name: Install NSIS
+        run: choco install nsis --no-progress -y
+      - name: Install LLVM (rust-lld and llvm-dlltool)
+        run: choco install llvm --no-progress -y
+      - name: Test the dictionary crate
+        run: cargo test --locked --lib
+      - name: Test the TSF crate
+        run: cargo test --locked --manifest-path tsf/Cargo.toml --features trial --lib
+      - name: Build the release binaries
+        run: cargo build --locked --release --manifest-path tsf/Cargo.toml --features trial --lib --bin trial-setup --bin tsf-smoke
+        env:
+          RUSTFLAGS: -C linker=rust-lld -C link-self-contained=yes
+      - name: Smoke test the built DLL
+        run: tsf-smoke.exe "target/release/hk_stroke_tsf.dll" --trial-search

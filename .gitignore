@@ -1,0 +1,26 @@
+# 編譯產物
+/target
+**/target
+*.exe
+*.dll
+*.lib
+*.obj
+!tsf/assets/brand-v2/KongStroke-res.obj
+*.pdb
+
+# 打包與發行輸出
+/dist
+/release
+*.zip
+*.msi
+
+# 測試輸出與證據
+/evidence
+**/evidence-*
+/qa-build
+/wizard-evidence-*
+/qa
+
+# 本機設定
+.env
+*.local
