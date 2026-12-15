@@ -44,6 +44,16 @@ function Get-OtherInputs($List){
 }
 function Get-InputSignature($List) { ConvertTo-Json -InputObject @(Get-OtherInputs $List) -Depth 4 -Compress }
 function Get-SignatureWithout($List,[string]$Tag) { ConvertTo-Json -InputObject @(Get-OtherInputs $List | Where-Object Tag -ne $Tag) -Depth 4 -Compress }
+function Get-LooseInputSignature($List,[string[]]$LooseTags,[string[]]$AbsentTags){
+    # Windows never leaves a language without an input method: a slot we emptied
+    # is refilled with that language's default keyboard. Those slots are compared
+    # by tag only, tags we deliberately dropped may be absent, and every other
+    # slot must still match exactly.
+    ConvertTo-Json -InputObject @(Get-OtherInputs $List | Where-Object {$AbsentTags -notcontains $_.Tag} | ForEach-Object {
+        if($LooseTags -contains $_.Tag){$_.Tips='*';$_.Handwriting='*';$_.Spellchecking='*'}
+        $_
+    }) -Depth 4 -Compress
+}
 function Run-TrialSetup([string]$Action) {
     & $TrialExe $Action | Out-Host
     if($LASTEXITCODE){throw "Native TSF $Action failed."}

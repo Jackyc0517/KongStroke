@@ -39,11 +39,22 @@ $dropTag=''
 if($slot -and $addedTag -in $TraditionalSlots -and !$slot.InputMethodTips.Count -and $langs.Count -gt 1){
     [void]$langs.Remove($slot);$changed=$true;$dropTag=$addedTag
 }
-$expected=if($dropTag){Get-SignatureWithout $before $dropTag}else{Get-InputSignature $before}
+# Windows never leaves a language without an input method, so any slot we emptied
+# comes back with that language's default keyboard; those slots are compared by
+# tag only and reported after the write.
+$loose=@($langs | Where-Object {@($_.InputMethodTips).Count -eq 0} | ForEach-Object {$_.LanguageTag})
+$dropped=@();if($dropTag){$dropped=@($dropTag)}
+$expected=Get-LooseInputSignature $before $loose $dropped
 if($changed){Set-WinUserLanguageList $langs -Force}
 $read=Get-WinUserLanguageList
-if(@($read | Where-Object {$_.InputMethodTips -contains $TrialTip}).Count -or (Get-InputSignature $read) -ne $expected){Set-WinUserLanguageList $before -Force;throw 'Windows did not preserve the other keyboards; no registration was removed.'}
+if(@($read | Where-Object {$_.InputMethodTips -contains $TrialTip}).Count -or (Get-LooseInputSignature $read $loose $dropped) -ne $expected){Set-WinUserLanguageList $before -Force;throw 'Windows did not preserve the other keyboards; no registration was removed.'}
 if($defaultBefore -notlike "*$TrialClsid*" -and (Get-InputOverride) -ne $defaultBefore){Set-WinUserLanguageList $before -Force;throw 'Unexpected change to the default input method.'}
+foreach($tag in ($loose+$dropped)){
+    $now=$read | Where-Object {$_.LanguageTag -eq $tag} | Select-Object -First 1
+    if(!$now){Write-Host "Windows removed the emptied $tag language slot.";continue}
+    $refilled=@($now.InputMethodTips | Where-Object {$_ -ne $TrialTip})
+    if($refilled.Count){Write-Host ("Windows added its default keyboard to the emptied $tag slot: " + ($refilled -join ', '))}
+}
 Run-TrialSetup 'unregister'
 Remove-OwnedShortcut
 Remove-TrialPreferences
