@@ -8,7 +8,7 @@
 
 ## 安裝
 
-下載 `KongStroke-Setup-v10.5.15-Win11-x64.exe`（Windows 11 x64），執行後閱讀條款並按「安裝」。安裝需要你自己的 Windows 管理員帳戶確認 UAC；如用其他帳戶安裝，之後必須用同一個帳戶更新或卸載。
+到 [Releases](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載 `KongStroke-Setup-v10.5.15-Win11-x64.exe`（Windows 11 x64），執行後閱讀條款並按「安裝」。該頁同時列出兩個安裝檔的 SHA-256。安裝需要你自己的 Windows 管理員帳戶確認 UAC；如用其他帳戶安裝，之後必須用同一個帳戶更新或卸載。
 
 安裝後在工作列輸入法選單選擇「港筆」，並從開始功能表開啟「港筆設定」。
 
@@ -46,7 +46,7 @@
 - 只支援 Windows 11 x64。
 - 部分遊戲或以 COM-less 方式載入 TSF 的應用程式（例如部分競技遊戲、Minecraft）可能無法使用港筆；港筆只註冊標準鍵盤類別，未註冊 COM-less 類別。
 - Windows 工作列搜尋欄的 Shift 中英文切換仍待驗證。
-- 未數碼簽署。第一次執行時 Windows SmartScreen 可能提示；請只從可信來源下載，並以本頁公布的 SHA-256 核對檔案。
+- 未數碼簽署。第一次執行時 Windows SmartScreen 可能提示（「Windows 已保護你的電腦」→ 更多資訊 → 仍要執行）；請只從 [Releases](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載，並以該頁公布的 SHA-256 核對檔案。
 
 ## 授權
 
