@@ -82,29 +82,25 @@ AI 寫嘅嘢唔會自動啱，所以呢個項目有自動測試（Rust 單元測
 
 ## 已知限制
 
-- 只支援 Windows 11 x64。
-- 有啲遊戲（尤其係用 COM-less 方式載入輸入法嗰啲，例如部分競技遊戲、Minecraft）可能用唔到港筆。
+- 有啲遊戲（尤其係用 COM-less 方式載入輸入法嗰啲，例如部分競技遊戲）可能用唔到港筆。
 - Windows 工作列搜尋欄入面用 Shift 切換中英文，仲未驗證得實。
 - **未數碼簽署**。第一次開嘅時候 Windows SmartScreen 會彈「Windows 已保護你的電腦」→ 撳「更多資訊」→「仍要執行」。請只喺 [Releases](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載，並核對 SHA-256。
 
-## 致謝
+## Credit
 
-呢個項目企喺好多前人嘅肩膀上面：
-
-- **[小狼毫 Weasel](https://github.com/rime/weasel)** —— 讀咗佢嘅 TSF 註冊、按鍵處理同設定做法，學到好多（不過港筆唔依賴佢）。
-- **[Rime 筆畫方案](https://github.com/rime/rime-stroke)** —— 字頻排序嘅概念參考。
-- **Apple 廣東話筆劃** —— 鍵位同操作手感係朝住佢嘅方向做（最後因為用家習慣而定咗 `UIOJKL`）。
-- **六碼筆畫輸入法（PIME）** —— 用家部機裝過，對照過佢嘅做法。
-- **電話筆劃輸入法** —— 呢個項目真正嘅設計目標：唔好改你十幾年嚟嘅手勢。
-- **[Conway Stroke Data](https://github.com/stroke-input/stroke-input-data)**（Conway／@yawnoc）—— 字庫資料。
-- **[Source Han Sans HC](https://github.com/adobe-fonts/source-han-sans)**（Adobe）—— 候選字預覽用嘅字型。
-- **Microsoft** —— [Text Services Framework](https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework) 文件。
-
-誰做過啲咩，睇 [`CONTRIBUTORS.md`](CONTRIBUTORS.md)。字庫同字型嘅授權詳情，睇 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- [OpenAI Codex](https://openai.com/codex/)
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+- [小狼毫 Weasel](https://github.com/rime/weasel)
+- [Rime 筆畫方案](https://github.com/rime/rime-stroke)
+- Apple 廣東話筆劃
+- 六碼筆畫輸入法（PIME）
+- [Conway Stroke Data（Conway／@yawnoc）](https://github.com/stroke-input/stroke-input-data)
+- [Source Han Sans HC（Adobe）](https://github.com/adobe-fonts/source-han-sans)
+- [Microsoft Text Services Framework](https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework)
 
 ## 授權
 
-本機程式碼用 MIT 授權，睇 [`LICENSE`](LICENSE)。字庫同字型沿用各自嘅授權（Conway Stroke Data：CC BY 4.0／CC0 1.0；Source Han Sans：SIL OFL 1.1），唔會因為 MIT 而改變。
+本機程式碼用 MIT 授權，睇 [`LICENSE`](LICENSE)。字庫同字型沿用各自嘅授權（Conway Stroke Data：CC BY 4.0／CC0 1.0；Source Han Sans：SIL OFL 1.1），唔會因為 MIT 而改變。詳情睇 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ## 由原始碼編譯
 
