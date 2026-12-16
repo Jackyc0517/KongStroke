@@ -8,7 +8,11 @@ use windows::Win32::UI::TextServices::*;
 use windows::core::{BOOL, BSTR, GUID, HRESULT, IUnknown, IUnknownImpl, Interface, PCWSTR, PWSTR, Ref, Result, implement};
 
 // Override only the property HRESULT and host classification in the private Windows fixture.
-thread_local! { pub(crate) static NOTEPAD_CASE: Cell<(Option<HRESULT>, bool)> = const { Cell::new((None, false)) }; }
+thread_local! {
+    pub(crate) static NOTEPAD_CASE: Cell<(Option<HRESULT>, bool)> = const { Cell::new((None, false)) };
+    static SCOPE_ON_WRITE: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static DROP_DRAFT_ON_FINISH: Cell<bool> = const { Cell::new(false) };
+}
 
 #[implement(ITextStoreACP, ITfInputScope)]
 struct Store {
@@ -50,6 +54,9 @@ impl ITextStoreACP_Impl for Store_Impl {
     }
     fn UnadviseSink(&self, _: Ref<IUnknown>) -> Result<()> { self.sink.borrow_mut().take(); Ok(()) }
     fn RequestLock(&self, flags: u32) -> Result<HRESULT> {
+        if flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0 && SCOPE_ON_WRITE.replace(false) {
+            NOTEPAD_CASE.set((Some(windows::Win32::Foundation::E_FAIL),true));
+        }
         let sink = self.sink.borrow().clone().ok_or(E_UNEXPECTED_STORE)?;
         Ok(unsafe { sink.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) }.map(|_| S_OK).unwrap_or_else(|e| e.code()))
     }
@@ -212,6 +219,192 @@ fn notepad_scope_error_allows_only_verified_editable_body() -> Result<()> {
                 tip.Deactivate()?;
             }
             assert_eq!(String::from_utf16_lossy(&text.borrow()), if should_write { "，中" } else { "" });
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn paging_after_scope_becomes_unverified_drops_personal_order() -> Result<()> {
+    use crate::service::TextService;
+    use windows::Win32::Foundation::{E_FAIL, WPARAM};
+    with_prefix_learner("ScopeDuringPaging",|learner| {
+        let baseline=hk_stroke_preview::candidates("251",crate::state::SEARCH_LIMIT);
+        learner.record_confirmed("251",'曰',false);
+        run_in_thread(IS_DEFAULT,false,TF_TMAE_UIELEMENTENABLEDONLY,|manager,ctx,tid,_| {
+            let _reset=ResetScopeFixture;
+            let service=TextService::attach_private_test_store(manager,tid,TF_TMF_UIELEMENTENABLEDONLY)?;
+            service.set_test_input_options(false,0);
+            service.set_test_learner(learner);
+            let input=service.private_test_input();
+            let tip:ITfTextInputProcessor=service.into();
+            let keys:ITfKeyEventSink=tip.cast()?;
+            let send=|vk| unsafe{keys.OnKeyDown(ctx,WPARAM(vk),Default::default())};
+            for &vk in b"IKU" {assert!(send(vk as usize)?.as_bool());}
+            assert_ne!(input.private_test_matches(),baseline);
+            NOTEPAD_CASE.set((Some(E_FAIL),true));
+            assert!(send(0x22)?.as_bool()); // PageDown in the same ITfContext
+            assert!(input.private_test_matches()==baseline,"paging must not republish a personalized list");
+            unsafe{tip.Deactivate()?;}
+            Ok(())
+        })
+    })
+}
+
+struct ResetScopeFixture;
+impl Drop for ResetScopeFixture {
+    fn drop(&mut self){NOTEPAD_CASE.set((None,false)); SCOPE_ON_WRITE.set(false);}
+}
+
+fn with_prefix_learner<T>(label:&str,f:impl FnOnce(crate::learning::Learner)->Result<T>)->Result<T> {
+    #[link(name="advapi32")]
+    unsafe extern "system"{fn RegDeleteTreeW(key:isize,path:PCWSTR)->i32;}
+    struct Cleanup(PCWSTR);
+    impl Drop for Cleanup{fn drop(&mut self){unsafe{RegDeleteTreeW(0x80000001u32 as i32 as isize,self.0);}}}
+    let path=format!(r"Software\KongStrokePrefixHostTest-{label}-{}",std::process::id());
+    let prefs:Vec<u16>=path.encode_utf16().chain([0]).collect();
+    let counts:Vec<u16>=format!(r"{path}\Counts").encode_utf16().chain([0]).collect();
+    let _cleanup=Cleanup(PCWSTR(prefs.as_ptr()));
+    f(crate::learning::Learner::fixture(PCWSTR(prefs.as_ptr()),PCWSTR(counts.as_ptr())))
+}
+
+#[test]
+fn candidate_committed_after_scope_changes_at_write_lock_is_not_learned() -> Result<()> {
+    use crate::service::TextService;
+    use windows::Win32::Foundation::{E_FAIL, WPARAM};
+    with_prefix_learner("ScopeDuringWrite",|learner| {
+        run_in_thread(IS_DEFAULT,false,TF_TMAE_UIELEMENTENABLEDONLY,|manager,ctx,tid,text| {
+            let _reset=ResetScopeFixture;
+            let service=TextService::attach_private_test_store(manager,tid,TF_TMF_UIELEMENTENABLEDONLY)?;
+            service.set_test_input_options(false,0);
+            service.set_test_learner(learner);
+            let tip:ITfTextInputProcessor=service.into();
+            let keys:ITfKeyEventSink=tip.cast()?;
+            let send=|vk| unsafe{keys.OnKeyDown(ctx,WPARAM(vk),Default::default())};
+            for &vk in b"IKU" {assert!(send(vk as usize)?.as_bool());}
+            let baseline=hk_stroke_preview::candidates("251",crate::state::PAGE_SIZE);
+            let (index,&chosen)=baseline.iter().enumerate().find(|(_,ch)|!hk_stroke_preview::is_exact_character("251",**ch)).unwrap();
+            SCOPE_ON_WRITE.set(true);
+            assert!(send(0x31+index)?.as_bool());
+            assert_eq!(NOTEPAD_CASE.get(),(Some(E_FAIL),true));
+            assert_eq!(String::from_utf16(&text.borrow()).unwrap(),chosen.to_string());
+            assert_eq!(learner.count(chosen),0,"the write session did not verify the scope for learning");
+            unsafe{tip.Deactivate()?;}
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn personalized_selection_is_vetoed_if_scope_changes_at_the_write_lock() -> Result<()> {
+    use crate::service::TextService;
+    use windows::Win32::Foundation::{E_FAIL, WPARAM};
+    with_prefix_learner("PersonalizedWrite",|learner| {
+        learner.record_confirmed("251",'曰',false);
+        run_in_thread(IS_DEFAULT,false,TF_TMAE_UIELEMENTENABLEDONLY,|manager,ctx,tid,text| {
+            let _reset=ResetScopeFixture;
+            let service=TextService::attach_private_test_store(manager,tid,TF_TMF_UIELEMENTENABLEDONLY)?;
+            service.set_test_input_options(false,0);
+            service.set_test_learner(learner);
+            let input=service.private_test_input();
+            let tip:ITfTextInputProcessor=service.into();
+            let keys:ITfKeyEventSink=tip.cast()?;
+            let send=|vk| unsafe{keys.OnKeyDown(ctx,WPARAM(vk),Default::default())};
+            let base=hk_stroke_preview::candidates("251",crate::state::PAGE_SIZE);
+            let index=base.iter().position(|&ch| !hk_stroke_preview::is_exact_character("251",ch)).unwrap();
+            assert_ne!(base[index],'曰');
+            for &vk in b"IKU" {assert!(send(vk as usize)?.as_bool());}
+            assert_eq!(input.private_test_matches()[index],'曰');
+            SCOPE_ON_WRITE.set(true);
+            let handled=send(0x31+index)?.as_bool();
+            assert_eq!(NOTEPAD_CASE.get(),(Some(E_FAIL),true));
+            assert!(text.borrow().is_empty(),"do not insert a stale personalized choice or the wrong base candidate");
+            assert!(!handled);
+            assert_eq!(learner.count('曰'),1);
+            for &vk in b"IKU" {assert!(send(vk as usize)?.as_bool());}
+            assert_eq!(input.private_test_matches()[index],base[index]);
+            assert!(send(0x31+index)?.as_bool());
+            assert_eq!(String::from_utf16(&text.borrow()).unwrap(),base[index].to_string());
+            unsafe{tip.Deactivate()?;}
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn terminated_draft_does_not_commit_or_increment_learning() -> Result<()> {
+    use crate::service::TextService;
+    use windows::Win32::Foundation::WPARAM;
+    with_prefix_learner("LostDraft",|learner| {
+        run_in_thread(IS_DEFAULT,false,TF_TMAE_UIELEMENTENABLEDONLY,|manager,ctx,tid,text| {
+            let service=TextService::attach_private_test_store(manager,tid,TF_TMF_UIELEMENTENABLEDONLY)?;
+            service.set_test_input_options(false,0);
+            service.set_test_learner(learner);
+            let tip:ITfTextInputProcessor=service.into();
+            let keys:ITfKeyEventSink=tip.cast()?;
+            let send=|vk| unsafe{keys.OnKeyDown(ctx,WPARAM(vk),Default::default())};
+            for &vk in b"IKU" {assert!(send(vk as usize)?.as_bool());}
+            let baseline=hk_stroke_preview::candidates("251",crate::state::PAGE_SIZE);
+            let (index,&chosen)=baseline.iter().enumerate().find(|(_,ch)|!hk_stroke_preview::is_exact_character("251",**ch)).unwrap();
+            DROP_DRAFT_ON_FINISH.set(true);
+            let handled=send(0x31+index)?.as_bool();
+            assert!(!DROP_DRAFT_ON_FINISH.replace(false),"fixture must reach the write session");
+            assert!(!String::from_utf16(&text.borrow()).unwrap().contains(chosen));
+            assert_eq!(learner.count(chosen),0,"a lost draft did not commit the candidate");
+            assert!(!handled);
+            unsafe{tip.Deactivate()?;}
+            Ok(())
+        })
+    })
+}
+
+#[test]
+fn prefix_pick_learns_for_the_next_composition_but_not_for_an_unknown_scope() -> Result<()> {
+    use crate::{learning::Learner, service::TextService};
+    use hk_stroke_preview::{candidates, is_exact_character};
+    use windows::Win32::Foundation::{E_FAIL, WPARAM};
+    use windows::core::PCWSTR;
+    #[link(name="advapi32")]
+    unsafe extern "system"{fn RegDeleteTreeW(key:isize,path:PCWSTR)->i32;}
+    struct Cleanup(PCWSTR);
+    impl Drop for Cleanup{fn drop(&mut self){unsafe{RegDeleteTreeW(0x80000001u32 as i32 as isize,self.0);}}}
+    let path=format!(r"Software\KongStrokePrefixHostTest-{}",std::process::id());
+    let prefs:Vec<u16>=path.encode_utf16().chain([0]).collect();
+    let counts:Vec<u16>=format!(r"{path}\Counts").encode_utf16().chain([0]).collect();
+    let _cleanup=Cleanup(PCWSTR(prefs.as_ptr()));
+    let learner=Learner::fixture(PCWSTR(prefs.as_ptr()),PCWSTR(counts.as_ptr()));
+    let baseline=candidates("251",crate::state::SEARCH_LIMIT);
+    let exact=baseline.iter().take_while(|&&ch|is_exact_character("251",ch)).count();
+    let target=exact+1;
+    assert!(exact>0 && target<crate::state::PAGE_SIZE);
+    let chosen=baseline[target];
+    assert!(!is_exact_character("251",chosen));
+    for trusted in [true,false] {
+        run_in_thread(IS_DEFAULT,false,TF_TMAE_UIELEMENTENABLEDONLY,|manager,ctx,tid,text| {
+            if !trusted {NOTEPAD_CASE.set((Some(E_FAIL),true));}
+            struct Reset;
+            impl Drop for Reset{fn drop(&mut self){NOTEPAD_CASE.set((None,false));}}
+            let _reset=Reset;
+            assert_eq!(crate::service::learning_allowed(ctx,tid),trusted);
+            let service=TextService::attach_private_test_store(manager,tid,TF_TMF_UIELEMENTENABLEDONLY)?;
+            service.set_test_input_options(false,0);
+            service.set_test_learner(learner);
+            let input=service.private_test_input();
+            let tip:ITfTextInputProcessor=service.into();
+            let keys:ITfKeyEventSink=tip.cast()?;
+            let send=|vk| unsafe{keys.OnKeyDown(ctx,WPARAM(vk),Default::default())};
+            for &vk in b"IKU" {assert!(send(vk as usize)?.as_bool());}
+            // Even after an earlier learned choice, an unverified scope gets the base order.
+            assert_eq!(input.private_test_matches(),baseline);
+            assert!(send(0x31+target)?.as_bool());
+            assert_eq!(String::from_utf16(&text.borrow()).unwrap(),chosen.to_string());
+            assert_eq!(learner.count(chosen),1,"only the eligible host may count this commit");
+            for &vk in b"IKU" {assert!(send(vk as usize)?.as_bool());}
+            let next=input.private_test_matches();
+            assert_eq!(&next[..exact],&baseline[..exact]);
+            assert_eq!(next[exact],if trusted{chosen}else{baseline[exact]});
+            unsafe{tip.Deactivate()?;}
             Ok(())
         })?;
     }

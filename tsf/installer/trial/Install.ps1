@@ -61,7 +61,7 @@ try {
     $arpCreated=$true
     $uninstall='"{0}" -NoProfile -STA -ExecutionPolicy Bypass -File "{1}"' -f $Ps64,(Join-Path $TrialRoot 'Uninstall.ps1')
     if($Wizard){$uninstall='"'+(Join-Path $TrialRoot 'UninstallHKStroke.exe')+'"'}
-    foreach($entry in @{DisplayName=($TrialDisplay+' (KongStroke)');DisplayVersion='10.5.21';InstallLocation=$TrialRoot;UninstallString=$uninstall}.GetEnumerator()){
+    foreach($entry in @{DisplayName=($TrialDisplay+' (KongStroke)');DisplayVersion='10.5.22';InstallLocation=$TrialRoot;UninstallString=$uninstall}.GetEnumerator()){
         New-ItemProperty -LiteralPath $TrialArp -Name $entry.Key -Value $entry.Value -PropertyType String | Out-Null
     }
     foreach($name in 'NoModify','NoRepair'){New-ItemProperty -LiteralPath $TrialArp -Name $name -Value 1 -PropertyType DWord | Out-Null}

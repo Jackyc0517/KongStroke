@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Workers,[Parameter(Mandatory=$true)][string]$OldDll,[Parameter(Mandatory=$true)][string]$NewDll,[Parameter(Mandatory=$true)][string]$Launcher,[switch]$FromVersioned,[string]$PreviousRelease,[string]$NextRelease='10.5.21')
+param([Parameter(Mandatory=$true)][string]$Workers,[Parameter(Mandatory=$true)][string]$OldDll,[Parameter(Mandatory=$true)][string]$NewDll,[Parameter(Mandatory=$true)][string]$Launcher,[switch]$FromVersioned,[string]$PreviousRelease,[string]$NextRelease='10.5.22')
 $ErrorActionPreference='Stop'
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $Workers 'TrialCommon.ps1'))))
 function Check([bool]$value,[string]$why){if(!$value){throw $why}}

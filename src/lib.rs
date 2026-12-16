@@ -50,8 +50,17 @@ pub fn candidates(pattern: &str, limit: usize) -> Vec<char> {
 }
 
 pub fn is_exact_character(pattern:&str,ch:char)->bool {
+    is_precise_match(pattern,ch,true)
+}
+
+/// True only for a real dictionary candidate matching a precise (not wildcard) prefix.
+pub fn is_learnable_character(pattern:&str,ch:char)->bool {
+    is_precise_match(pattern,ch,false)
+}
+
+fn is_precise_match(pattern:&str,ch:char,exact:bool)->bool {
     !pattern.is_empty() && pattern.bytes().all(|s|matches!(s,b'1'..=b'5')) && !dictionary().simplified.contains(&ch)
-        && dictionary().rows.iter().any(|(code,chars)|*code==pattern.as_bytes() && chars.contains(ch))
+        && dictionary().rows.iter().any(|(code,chars)|(!exact || code.len()==pattern.len()) && code.starts_with(pattern.as_bytes()) && chars.contains(ch))
 }
 
 pub fn candidates_with_usage(pattern: &str, limit: usize, mut count:impl FnMut(char)->u32) -> Vec<char> {
@@ -73,7 +82,8 @@ pub fn candidates_with_usage(pattern: &str, limit: usize, mut count:impl FnMut(c
     }
     let precise=!pattern.contains(&b'*');
     let mut ordered: Vec<_> = found.into_iter().map(|(ch,exact)| {
-        let frequency=if exact && precise {count(ch)}else{0};
+        // Personal counts order candidates only within their match class.
+        let frequency=if precise {count(ch)}else{0};
         (!exact,std::cmp::Reverse(frequency),data.ranks.get(&ch).copied().unwrap_or(usize::MAX),ch)
     }).collect();
     ordered.sort_unstable();
@@ -83,13 +93,25 @@ pub fn candidates_with_usage(pattern: &str, limit: usize, mut count:impl FnMut(c
 mod common_char_tests {
     use super::*;
     #[test]
+    fn a_confirmed_prefix_can_promote_a_matching_character_under_full_code() {
+        let code = "251";
+        let baseline = candidates(code, 180);
+        let exact = baseline.iter().take_while(|&&ch| is_exact_character(code, ch)).count();
+        assert!(exact > 0);
+        assert_ne!(baseline.get(exact), Some(&'曰'));
+        let learned = candidates_with_usage(code, exact + 2, |ch| if ch == '曰' || ch == '你' { 50 } else { 0 });
+        assert_eq!(&learned[..exact], &baseline[..exact]);
+        assert_eq!(learned.get(exact), Some(&'曰'));
+        assert!(!learned.contains(&'你'));
+    }
+    #[test]
     fn a_learned_exact_character_overtakes_same_code_but_never_a_different_code(){
         let baseline=candidates("2511",8);
         assert_eq!(baseline.first(),Some(&'日'));
         let mut scored=Vec::new();
         candidates_with_usage("2511",8,|ch|{scored.push(ch);0});
         assert!(scored.contains(&'曰'),"exact matches must reach the personal ranker");
-        assert!(scored.iter().all(|c|"丮冃冄日曰".contains(*c)),"prefix matches must not reach the personal ranker");
+        assert!(!scored.contains(&'你'),"unmatched characters must not reach the personal ranker");
         let learned=candidates_with_usage("2511",8,|ch|if ch=='曰'{8}else{0});
         assert_eq!(learned.first(),Some(&'曰'));
         assert_eq!(candidates_with_usage("2511",8,|_|0),baseline);

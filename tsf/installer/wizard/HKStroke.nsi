@@ -14,7 +14,7 @@ Unicode true
 !ifndef DEST
   !error "Pass -DDEST=<absolute path to the output exe>"
 !endif
-!define RELEASE "10.5.21"
+!define RELEASE "10.5.22"
 !define APP_BRAND_ICON "../../assets/brand-v2/KongStroke.ico"
 !define MUI_ICON "${APP_BRAND_ICON}"
 !define MUI_UNICON "${APP_BRAND_ICON}"
@@ -41,7 +41,7 @@ Var RestartHint
 Var Worker
 
 !define MUI_WELCOMEPAGE_TITLE "歡迎使用港筆"
-!define MUI_WELCOMEPAGE_TEXT "港筆是離線的粵語筆劃輸入法，鍵位 UIOJKL，全碼選字。$\r$\n$\r$\n本程式會自動選擇全新安裝或原地更新。全程離線：不上傳輸入內容，也不會取代現有鍵盤或預設輸入法。常用字學習只在本機記錄已上屏單字的選字次數，可隨時關閉或清除。$\r$\n$\r$\n按「下一步」繼續。"
+!define MUI_WELCOMEPAGE_TEXT "港筆是離線的粵語筆劃輸入法，鍵位 UIOJKL，可打全碼或打頭幾筆選字。$\r$\n$\r$\n本程式會自動選擇全新安裝或原地更新。全程離線：不上傳輸入內容，也不會取代現有鍵盤或預設輸入法。常用字學習只在本機記錄已上屏單字的選字次數，可隨時關閉或清除。$\r$\n$\r$\n按「下一步」繼續。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_HEADER_TEXT "使用條款及私隱"
 !define MUI_PAGE_HEADER_SUBTEXT "請閱讀港筆的安裝條款及本機資料處理說明。"

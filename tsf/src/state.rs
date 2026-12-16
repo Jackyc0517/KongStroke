@@ -48,6 +48,7 @@ impl State {
         self.matches = candidates_with_usage(&self.pattern, SEARCH_LIMIT, count);
         self.page = 0;
     }
+    pub(crate) fn restore_dictionary_order(&mut self) { self.refresh(&mut |_|0); }
 
     pub fn accepts(&self, key: Key) -> bool {
         match key {

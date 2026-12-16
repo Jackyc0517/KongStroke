@@ -262,7 +262,7 @@ function New-AppearanceWindow([string]$Key,[string]$AssetDirectory,[scriptblock]
           <Button x:Name="ClearLearning" Grid.Column="1" Content="清除字頻" Margin="8,0,0,0" AutomationProperties.Name="清除字頻"/>
         </Grid>
         <TextBlock Grid.Row="6" Grid.ColumnSpan="2" Margin="0,4,0,0" FontSize="12" Foreground="#FF515969" TextWrapping="Wrap" Text="取消勾選只會停止統計並保留已記錄的字頻；「清除字頻」會刪除統計並同時停用學習。還原外觀預設不會改動這個選擇。"/>
-        <TextBlock Grid.Row="7" Grid.ColumnSpan="2" FontSize="12" Foreground="#FF515969" TextWrapping="Wrap" Text="只在本機儲存已上屏的全碼單字及總次數，不記句子或按鍵，不上傳。"/>
+        <TextBlock Grid.Row="7" Grid.ColumnSpan="2" FontSize="12" Foreground="#FF515969" TextWrapping="Wrap" Text="打頭幾筆選字都可以學；全碼候選仍然優先。只在本機儲存已上屏單字及總次數，不記句子或按鍵，不上傳。"/>
       </Grid>
     </Border>
     <Border Background="#FFFFFFFF" BorderBrush="#FFE0E3E8" BorderThickness="1" CornerRadius="12" Margin="0,16,0,12" Padding="16">

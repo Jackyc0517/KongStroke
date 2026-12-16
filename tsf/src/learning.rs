@@ -1,5 +1,6 @@
-//! Opt-in per-character counts. No raw input, timestamps, app names, or network.
+//! Local per-character counts. No raw input, timestamps, app names, or network.
 use crate::popup::{PREFERENCES,read_user_dword,user_dword};
+use std::{collections::HashMap, ptr::null_mut};
 use windows::core::{PCWSTR,w};
 #[cfg(feature="trial")]
 const COUNTS:PCWSTR=w!(r"Software\HKStrokeTrial\CommonCharacterCountsV1");
@@ -11,6 +12,9 @@ impl Default for Learner{fn default()->Self{Self{prefs:PREFERENCES,counts:COUNTS
 #[link(name="advapi32")]
 unsafe extern "system"{
     fn RegSetKeyValueW(key:isize,path:PCWSTR,name:PCWSTR,kind:u32,data:*const core::ffi::c_void,len:u32)->i32;
+    fn RegOpenKeyExW(key:isize,path:PCWSTR,options:u32,access:u32,out:*mut isize)->i32;
+    fn RegEnumValueW(key:isize,index:u32,name:*mut u16,name_len:*mut u32,reserved:*mut u32,kind:*mut u32,data:*mut u8,data_len:*mut u32)->i32;
+    fn RegCloseKey(key:isize)->i32;
 }
 #[link(name="kernel32")]
 unsafe extern "system"{
@@ -38,6 +42,16 @@ fn name(ch:char)->[u16;7]{
     for (i,cell) in out[..6].iter_mut().enumerate(){*cell=u16::from(b"0123456789ABCDEF"[((n>>(4*(5-i)))&15) as usize]);}
     out
 }
+struct CountKey(isize);
+impl Drop for CountKey{fn drop(&mut self){unsafe{RegCloseKey(self.0);}}}
+fn decode_count_name(words:&[u16;7])->Option<char>{
+    let mut scalar=0;
+    for &unit in &words[..6]{
+        let digit=char::from_u32(unit as u32)?.to_digit(16)?;
+        scalar=scalar*16+digit;
+    }
+    char::from_u32(scalar)
+}
 impl Learner {
     pub fn enabled(self)->bool{
         #[cfg(test)]
@@ -45,8 +59,34 @@ impl Learner {
         matches!(read_user_dword(self.prefs,w!("LearnCommonCharacters")),Ok(1)|Err(2|3))
     }
     pub fn count(self,ch:char)->u32{user_dword(self.counts,PCWSTR(name(ch).as_ptr())).unwrap_or(0)}
+    pub fn snapshot(self)->HashMap<char,u32>{
+        let mut counts=HashMap::new();
+        if !self.enabled(){return counts;}
+        let mut handle=0;
+        // KEY_QUERY_VALUE only: reading the ranking never creates a key.
+        if unsafe{RegOpenKeyExW(HKCU,self.counts,0,1,&mut handle)}!=0{return counts;}
+        let key=CountKey(handle);
+        // A valid Unicode scalar is encoded as a six-digit value name.
+        // Read this small table once per eligible composition, not once per candidate.
+        for index in 0..=0x10ffff {
+            let mut value_name=[0u16;7];
+            let mut name_len=value_name.len() as u32;
+            let mut data=0u32;
+            let mut data_len=4;
+            let mut kind=0;
+            let status=unsafe{RegEnumValueW(key.0,index,value_name.as_mut_ptr(),&mut name_len,null_mut(),&mut kind,(&mut data as *mut u32).cast(),&mut data_len)};
+            match status {
+                0 if kind==4 && data_len==4 && name_len==6 && data!=0 => {
+                    if let Some(ch)=decode_count_name(&value_name){counts.insert(ch,data);}
+                }
+                0|234 => {} // Invalid value or ERROR_MORE_DATA; skip rather than resize for foreign data.
+                _ => break, // End of key, denied, or deleted while reading.
+            }
+        }
+        counts
+    }
     pub fn record_confirmed(self,pattern:&str,ch:char,private_or_unverified:bool){
-        if private_or_unverified || !self.enabled() || !hk_stroke_preview::is_exact_character(pattern,ch){return;}
+        if private_or_unverified || !self.enabled() || !hk_stroke_preview::is_learnable_character(pattern,ch){return;}
         let Some(_writer)=Writer::try_enter() else{return;};
         if !self.enabled(){return;}
         let key=name(ch); let old=self.count(ch);
@@ -59,6 +99,30 @@ impl Learner {
 mod tests{
     use super::*;
     #[link(name="advapi32")] unsafe extern "system"{fn RegDeleteTreeW(key:isize,path:PCWSTR)->i32;}
+    #[test]
+    fn confirmed_prefix_selection_counts_but_unverified_and_unmatched_do_not(){
+        let path=format!(r"Software\KongStrokeLearningPrefixTest-{}",std::process::id());
+        let prefs:Vec<u16>=path.encode_utf16().chain([0]).collect();
+        let counts:Vec<u16>=format!(r"{path}\Counts").encode_utf16().chain([0]).collect();
+        let data=Learner::fixture(PCWSTR(prefs.as_ptr()),PCWSTR(counts.as_ptr()));
+        struct Cleanup(PCWSTR);
+        impl Drop for Cleanup{fn drop(&mut self){unsafe{RegDeleteTreeW(HKCU,self.0);}}}
+        let _cleanup=Cleanup(data.prefs);
+        data.record_confirmed("251",'曰',true);
+        data.record_confirmed("25*",'曰',false);
+        data.record_confirmed("111",'曰',false);
+        assert_eq!(data.count('曰'),0);
+        data.record_confirmed("251",'曰',false);
+        assert_eq!(data.count('曰'),1);
+        assert!(set(data.counts,w!("00D800"),11)); // UTF-16 surrogate is not a character.
+        assert!(set(data.counts,w!("non-conforming-registry-value"),19));
+        assert!(set(data.counts,w!("020089"),2)); // A non-BMP character still has six hex digits.
+        assert_eq!(data.snapshot(),HashMap::from([('曰',1),('𠂉',2)]));
+        assert!(set(data.prefs,w!("LearnCommonCharacters"),0));
+        data.record_confirmed("251",'曰',false);
+        assert_eq!(data.count('曰'),1);
+        assert!(data.snapshot().is_empty());
+    }
     #[test]
     fn default_on_except_when_disabled_or_ineligible(){
         let path=format!(r"Software\KongStrokeLearningTest-{}",std::process::id());
@@ -75,9 +139,8 @@ mod tests{
         data.record_confirmed("2511",'曰',false);
         assert_eq!(data.count('曰'),0);
         assert!(set(data.prefs,w!("LearnCommonCharacters"),1));
-        data.record_confirmed("2511",'曰',true);
+        data.record_confirmed("251",'曰',true);
         data.record_confirmed("25*1",'曰',false);
-        data.record_confirmed("251",'曰',false);
         assert_eq!(data.count('曰'),0);
         data.record_confirmed("2511",'曰',false);
         assert_eq!(Learner::fixture(data.prefs,data.counts).count('曰'),1);

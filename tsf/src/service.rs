@@ -3,7 +3,7 @@ use crate::input_mode::{self, Options, Punctuation, Shift, Shortcut, Tap};
 use crate::{learning::Learner,mode_button};
 use crate::popup::mode_hint::ModeHint;
 use crate::{preferences::read_mode_shortcut, search_shortcut::{self, SearchShortcut}, shortcut_policy, shortcut_wire::SHARED_MODE};
-use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, ptr::null_mut, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::HashMap, mem::ManuallyDrop, ptr::null_mut, rc::Rc};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_NOINTERFACE, E_POINTER, E_UNEXPECTED, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_EMPTY, VT_I4, VT_NULL, VT_UNKNOWN, VariantClear};
@@ -59,6 +59,8 @@ pub struct TextService {
 pub(crate) struct Input {
     pending_context: RefCell<Option<ITfContext>>,
     state: RefCell<State>,
+    learner: Cell<Learner>,
+    rank_counts: RefCell<Option<HashMap<char,u32>>>,
     draft: Draft,
     pub(crate) popup: Popup,
     mode_hint: ModeHint,
@@ -107,6 +109,8 @@ impl TextService {
     #[cfg(test)]
     pub(crate) fn private_test_input(&self) -> Rc<Input> { self.input.clone() }
     #[cfg(test)]
+    pub(crate) fn set_test_learner(&self,learner:Learner) {self.input.learner.set(learner);}
+    #[cfg(test)]
     pub(crate) fn private_test_has_shortcut_source(&self) -> bool {
         self.active.borrow().as_ref().is_some_and(|active| active.search_shortcut.is_some())
     }
@@ -115,6 +119,8 @@ impl TextService {
 impl Input {
     #[cfg(test)]
     pub(crate) fn set_test_shortcut(&self,shortcut:u32) { self.registry_shortcut.set(Some(Ok(shortcut))); }
+    #[cfg(test)]
+    pub(crate) fn private_test_matches(&self)->Vec<char> {self.state.borrow().matches().to_vec()}
 
     fn options(&self)->Options {
         #[cfg(test)]
@@ -148,7 +154,8 @@ impl Input {
         let ch=value.output(self.double_quote.get(),self.single_quote.get());
         let current=self.state.borrow().selected(0);
         let text:String=current.into_iter().chain([ch]).collect();
-        let result=if self.draft.active(){self.draft.finish(&text)}else{commit_text(ctx,tid,text,true)};
+        let policy=self.write_learning(false);
+        let result=if self.draft.active(){self.draft.finish_confirmed(ctx,tid,&text,policy)}else{commit_text(ctx,tid,text,true,policy)};
         if self.pending_context.borrow().is_some(){self.reset(result.is_ok());}
         result?;
         match value {Punctuation::DoubleQuote=>self.double_quote.set(!self.double_quote.get()),Punctuation::SingleQuote=>self.single_quote.set(!self.single_quote.get()),_=>{}}
@@ -156,19 +163,38 @@ impl Input {
     }
     pub(crate) fn reset(&self, animate: bool) {
         self.state.borrow_mut().clear();
+        self.rank_counts.borrow_mut().take();
         self.pending_context.borrow_mut().take();
         self.candidates.clear();
         if animate {self.popup.dismiss();}else{self.popup.close();}
         self.draft.cancel();
     }
 
+    fn can_keep_personal_order(&self,ctx:&ITfContext,tid:u32)->bool {
+        !self.has_personal_order() || self.learner.get().enabled() && learning_allowed(ctx,tid)
+    }
+
+    fn has_personal_order(&self)->bool {
+        self.rank_counts.borrow().as_ref().is_some_and(|counts| !counts.is_empty())
+    }
+
+    fn write_learning(&self,verify:bool)->WriteLearning {
+        let learner=self.learner.get();
+        if self.has_personal_order(){WriteLearning::Require(learner)}
+        else if verify {WriteLearning::Verify(learner)}
+        else {WriteLearning::Ignore}
+    }
+
     fn pick(&self, ctx: &ITfContext, tid: u32, ch: char) -> Result<()> {
-        let learner=Learner::default();
-        let choice=(learner.enabled() && learning_allowed(ctx,tid)).then(||self.state.borrow().pattern().to_owned());
-        let result = if self.draft.active() { self.draft.finish(&ch.to_string()) } else { commit(ctx, tid, ch) };
+        let pattern=self.state.borrow().pattern().to_owned();
+        let text=ch.to_string();
+        let policy=self.write_learning(true);
+        let result=if self.draft.active() {
+            self.draft.finish_confirmed(ctx,tid,&text,policy)
+        }else{commit_text(ctx,tid,text,false,policy)};
         self.reset(result.is_ok());
-        if let Some(pattern)=choice.filter(|_|result.is_ok()){learner.record_confirmed(&pattern,ch,false);}
-        result
+        if result? {self.learner.get().record_confirmed(&pattern,ch,false);}
+        Ok(())
     }
 
     pub(crate) fn pick_from_ui(&self, tid: u32, ch: char, requires_draft: bool) -> Result<()> {
@@ -368,16 +394,34 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             return Ok(self.input.pick(ctx, tid, ch).is_ok().into());
         }
         *self.input.pending_context.borrow_mut() = Some(ctx.clone());
-        let learner=Learner::default();
-        let use_counts=matches!(key,Key::Stroke(_)|Key::Backspace) && learner.enabled() && learning_allowed(ctx,tid);
-        self.input.state.borrow_mut().apply_with_usage(key,|ch|if use_counts{learner.count(ch)}else{0});
+        let learner=self.input.learner.get();
+        let rerank=matches!(key,Key::Stroke(_)|Key::Backspace);
+        let use_counts=rerank && learner.enabled() && learning_allowed(ctx,tid);
+        {
+            let mut counts=self.input.rank_counts.borrow_mut();
+            if rerank && !use_counts {counts.take();}
+            let mut state=self.input.state.borrow_mut();
+            state.apply_with_usage(key,|ch|if use_counts{
+                counts.get_or_insert_with(||learner.snapshot()).get(&ch).copied().unwrap_or(0)
+            }else{0});
+            if state.pattern().is_empty(){counts.take();}
+        }
         let preview = self.input.state.borrow().preview();
-        if let Some(mut preview) = preview {
+        if let Some(preview) = preview {
             if !matches!(key,Key::PageUp|Key::PageDown) && self.input.draft.update(ctx,tid,&preview.strokes).is_err()
                 && (self.input.draft.active() || ui_mode.requires_draft()) {
                 self.clear();
                 return Ok(false.into());
             }
+            // Even paging can publish the old order. Check after a draft write,
+            // since the editor can change its scope while processing that write.
+            if !self.input.can_keep_personal_order(ctx,tid) {
+                self.input.rank_counts.borrow_mut().take();
+                self.input.state.borrow_mut().restore_dictionary_order();
+            }
+            // TSF callbacks may have reset this composition during either session.
+            if self.input.pending_context.borrow().as_ref()!=Some(ctx){return Ok(false.into());}
+            let Some(mut preview)=self.input.state.borrow().preview() else{return Ok(false.into());};
             // This rectangle was read before we wrote the stroke. Some editors still
             // report the old layout for the new composition until their next UI pass.
             if self.input.draft.active() { preview.strokes.clear(); }
@@ -526,6 +570,19 @@ pub(crate) fn learning_allowed(ctx:&ITfContext,tid:u32)->bool {
     check_context_policy(ctx,tid,Locate::None,false,true).is_some()
 }
 
+#[derive(Clone,Copy)]
+pub(crate) enum WriteLearning { Ignore, Verify(Learner), Require(Learner) }
+impl WriteLearning {
+    pub(crate) fn check(self,ctx:&ITfContext,ec:u32)->Result<bool> {
+        let learner=match self {Self::Ignore=>return Ok(false),Self::Verify(l)|Self::Require(l)=>l};
+        let allowed=learner.enabled() && keyboard_enabled(ctx).unwrap_or(false)
+            && scope_policy(ctx,ec,false,true).unwrap_or(false);
+        // A personalized index cannot silently become the same index in a different order.
+        if !allowed && matches!(self,Self::Require(_)){return Err(E_ACCESSDENIED.into());}
+        Ok(allowed)
+    }
+}
+
 fn check_context_policy(ctx:&ITfContext,tid:u32,locate:Locate,punctuation:bool,learning:bool)->Option<Option<(HWND,RECT)>>{
     if !keyboard_enabled(ctx).unwrap_or(false) { return None; }
     let result = Rc::new(Cell::new(None));
@@ -534,23 +591,28 @@ fn check_context_policy(ctx:&ITfContext,tid:u32,locate:Locate,punctuation:bool,l
     (hr == windows::Win32::Foundation::S_OK).then(|| result.get())
 }
 
+#[cfg(test)]
 pub(crate) fn commit(ctx: &ITfContext, tid: u32, ch: char) -> Result<()> {
-    commit_text(ctx,tid,ch.to_string(),false)
+    commit_text(ctx,tid,ch.to_string(),false,WriteLearning::Ignore).map(drop)
 }
 
-fn commit_text(ctx: &ITfContext, tid: u32, text:String,punctuation:bool) -> Result<()> {
-    let session: ITfEditSession = Commit { _lease: ModuleLease::new(), ctx: ctx.clone(), text,punctuation }.into();
-    unsafe { ctx.RequestEditSession(tid, &session, TF_ES_SYNC | TF_ES_READWRITE) }?.ok()
+fn commit_text(ctx: &ITfContext, tid: u32, text:String,punctuation:bool,policy:WriteLearning) -> Result<bool> {
+    let receipt=Rc::new(Cell::new(None));
+    let session: ITfEditSession = Commit { _lease: ModuleLease::new(), ctx: ctx.clone(), text,punctuation,policy,receipt:receipt.clone() }.into();
+    unsafe { ctx.RequestEditSession(tid, &session, TF_ES_SYNC | TF_ES_READWRITE) }?.ok()?;
+    receipt.get().ok_or_else(|| E_UNEXPECTED.into())
 }
 
 #[implement(ITfEditSession)]
-struct Commit { _lease: ModuleLease, ctx: ITfContext, text:String,punctuation:bool }
+struct Commit { _lease: ModuleLease, ctx: ITfContext, text:String,punctuation:bool,policy:WriteLearning,receipt:Rc<Cell<Option<bool>>> }
 impl ITfEditSession_Impl for Commit_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
         if !keyboard_enabled(&self.ctx)? || !scope_allowed_kind(&self.ctx, ec,self.punctuation)? { return Err(E_ACCESSDENIED.into()); }
         let insert: ITfInsertAtSelection = self.ctx.cast()?;
         let text:Vec<_>=self.text.encode_utf16().collect();
+        let can_learn=self.policy.check(&self.ctx,ec)?;
         unsafe { insert.InsertTextAtSelection(ec, TF_IAS_NO_DEFAULT_COMPOSITION, &text)?; }
+        self.receipt.set(Some(can_learn));
         Ok(())
     }
 }
