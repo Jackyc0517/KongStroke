@@ -37,10 +37,7 @@
 
 ## 安裝
 
-去 [最新版本](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載 `KongStroke-Setup` EXE（Windows 11 x64）。同一個檔案可以全新安裝，亦可以原地升級舊版並保留設定，唔使先卸載。
-
-發佈頁有安裝檔嘅 SHA-256。安裝或更新時要確認 UAC；更新同卸載請用返原本安裝港筆嗰個 Windows 管理員帳戶。
-
+去 [最新版本](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載 `KongStroke-Setup` EXE（Windows 11 x64）。
 裝完喺工作列右下角揀「港筆」，設定就喺開始功能表入面（搵「港筆設定」）。
 
 ## 鍵位
