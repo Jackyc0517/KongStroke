@@ -37,7 +37,7 @@
 
 ## 安裝
 
-去 [最新版本](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載 `KongStroke-Setup` EXE（Windows 11 x64）。
+去 [releases](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載 `KongStroke-Setup` EXE（Windows 11 x64）。
 裝完喺工作列右下角揀「港筆」，設定就喺開始功能表入面（搵「港筆設定」）。
 
 ## 鍵位
