@@ -24,13 +24,9 @@
 
 所以先整咗港筆：**喺 Windows 都可以照用手機嗰套筆劃打法，唔使重新學。** 介面就參考 macOS 筆劃輸入法嘅風格，尤其係候選列，想做到簡潔、清楚、睇得舒服。
 
-## 呢個軟件主要由 AI 寫
+## AI萬歲！
 
-講清楚先：港筆嘅程式碼（Rust + Windows 原生 TSF 輸入法框架）**主要由 AI 編寫**，由開發者一路決定功能、喺真機上面試、回報問題同驗收。
-
-AI 寫嘅嘢唔會自動啱，所以呢個項目有自動測試（Rust 單元測試、TSF 測試、打包後嘅 smoke test），GitHub Actions 每次推送都會跑一次，另外仲喺真實 Windows 11 上面做過全新安裝同卸載驗證。
-
-見到有咩唔妥，開個 issue 講聲，唔使客氣。
+港筆嘅程式碼（Rust + Windows 原生 TSF 輸入法框架）**主要由 AI 編寫**，由開發者一路決定功能、喺真機上面試、回報問題同驗收。
 
 ## 適合邊啲人？
 
@@ -80,8 +76,7 @@ AI 寫嘅嘢唔會自動啱，所以呢個項目有自動測試（Rust 單元測
 
 ## 已知限制
 
-- 有啲遊戲（尤其係用 COM-less 方式載入輸入法嗰啲，例如部分競技遊戲）可能用唔到港筆。
-- Windows 工作列搜尋欄入面用 Shift 切換中英文，仲未驗證得實。
+- 有啲遊戲（例如部分競技遊戲）可能用唔到港筆。
 - **未數碼簽署**。第一次開嘅時候 Windows SmartScreen 會彈「Windows 已保護你的電腦」→ 撳「更多資訊」→「仍要執行」。請只喺 [Releases](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載，並核對 SHA-256。
 
 ## Credit
@@ -121,7 +116,3 @@ makensis -WX -V3 \
 ```
 
 詳細步驟睇 [`tsf/installer/wizard/BUILD.md`](tsf/installer/wizard/BUILD.md)。GitHub Actions 每次推送都會跑同一組測試同編譯。
-
-## 測試
-
-`cargo test --manifest-path tsf/Cargo.toml --features trial --lib` 覆蓋字典、TSF 生命週期、候選選取、常用字學習同數字鍵選字。Windows 上面嘅安裝、升級同卸載驗證腳本喺 `tsf/installer/` 入面，要喺乾淨嘅 Windows 11 環境或者 Windows Sandbox 跑。
