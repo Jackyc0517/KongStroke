@@ -15,7 +15,7 @@ Unicode true
 !ifndef DEST
   !error "Pass -DDEST=<absolute output path>"
 !endif
-!define RELEASE "10.5.15"
+!define RELEASE "10.5.18"
 !define MUI_ICON "../../assets/brand-v2/KongStroke.ico"
 Name "港筆更新"
 Caption "港筆更新精靈"
@@ -25,8 +25,8 @@ RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 CRCCheck force
 ShowInstDetails show
-VIProductVersion "10.5.15.0"
-VIFileVersion "10.5.15.0"
+VIProductVersion "${RELEASE}.0"
+VIFileVersion "${RELEASE}.0"
 VIAddVersionKey /LANG=1028 "ProductName" "港筆更新"
 VIAddVersionKey /LANG=1028 "FileDescription" "港筆更新精靈"
 VIAddVersionKey /LANG=1028 "ProductVersion" "${RELEASE}"
@@ -35,7 +35,7 @@ VIAddVersionKey /LANG=1028 "LegalCopyright" "KongStroke contributors"
 Var Stage
 
 !define MUI_WELCOMEPAGE_TITLE "更新港筆至 ${RELEASE}"
-!define MUI_WELCOMEPAGE_TEXT "新增右邊數字鍵選字、三款工作列港筆圖示及本機常用字學習，並修正卸載時殘留字頻資料的問題。適用於已安裝港筆 10.5.9 或更新版本的電腦，保留現有設定。$\r$\n$\r$\n全程離線，不需先卸載或重新啟動 Windows。按「下一步」閱讀使用條款。"
+!define MUI_WELCOMEPAGE_TEXT "改善 Windows 搜尋及 Shift 切換，從開始功能表開啟港筆設定時不再顯示主控台。適用於已安裝港筆 10.5.9 或更新版本的電腦，保留現有設定。$\r$\n$\r$\n全程離線，不需先卸載或重新啟動 Windows。按「下一步」閱讀使用條款。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_HEADER_TEXT "使用條款及私隱"
 !define MUI_PAGE_HEADER_SUBTEXT "請閱讀港筆的安裝條款及本機資料處理說明。"
@@ -85,6 +85,7 @@ Function CleanStage
     Delete "$Stage\UpdateCore.ps1"
     Delete "$Stage\TrialCommon.ps1"
     Delete "$Stage\Settings.ps1"
+    Delete "$Stage\KongStrokeSettings.exe"
     Delete "$Stage\Uninstall.ps1"
     Delete "$Stage\README.md"
   Delete "$Stage\ProfileIcon.ps1"
@@ -117,6 +118,7 @@ Section "更新港筆"
   StrCpy $Stage "$0"
   SetOutPath "$Stage"
   File "${PAYLOAD}/hk_stroke_tsf.dll"
+  File "${PAYLOAD}/KongStrokeSettings.exe"
   File "${WORKERS}/Update.ps1"
   File "${WORKERS}/UpdateCore.ps1"
   File "${WORKERS}/TrialCommon.ps1"

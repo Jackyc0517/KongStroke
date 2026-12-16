@@ -11,8 +11,10 @@ $Ps64=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $TrialDisplay=-join (0x6E2F,0x7B46 | ForEach-Object {[char]$_})
 $TrialSettingsName=$TrialDisplay+(-join (0x8A2D,0x5B9A | ForEach-Object {[char]$_}))
 $TrialShortcut=Join-Path ([Environment]::GetFolderPath('Programs')) ($TrialSettingsName+'.lnk')
+$TrialStartup=Join-Path ([Environment]::GetFolderPath('Startup','DoNotVerify')) 'KongStroke Shortcut Sync.lnk'
 $TrialSettingsCmd=Join-Path $TrialRoot 'Settings.cmd'
-$TrialFiles=@('hk_stroke_tsf.dll','trial-setup.exe','Settings.ps1','Settings.cmd','SourceHanSansHC-Regular.otf','OFL-SourceHanSans.txt','Uninstall.ps1','TrialCommon.ps1','ProfileIcon.ps1','ProfilePen.ico','ProfileLight.ico')
+$TrialSettingsExe=Join-Path $TrialRoot 'KongStrokeSettings.exe'
+$TrialFiles=@('hk_stroke_tsf.dll','trial-setup.exe','Settings.ps1','Settings.cmd','KongStrokeSettings.exe','SourceHanSansHC-Regular.otf','OFL-SourceHanSans.txt','Uninstall.ps1','TrialCommon.ps1','ProfileIcon.ps1','ProfilePen.ico','ProfileLight.ico')
 function Enter-TrialAdmin([string]$Script,[bool]$NoPrompt,[string]$ExpectedSid) {
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
     $sid=$identity.User.Value
@@ -65,9 +67,89 @@ function Add-TrialInput {
     # Zero flags adds only this TIP and never requests a default/clean install.
     if(![HKStroke.Input]::InstallLayoutOrTip($TrialTip,0)){throw 'Windows could not add the trial keyboard.'}
 }
-function Test-OwnedShortcut {
-    if(!(Test-Path -LiteralPath $TrialShortcut)){return $false}
-    (New-Object -ComObject WScript.Shell).CreateShortcut($TrialShortcut).TargetPath -eq $TrialSettingsCmd
+function Open-TrialLink([string]$Path) {
+    (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+}
+function Test-TrialLink([string]$Path,[switch]$Startup,[switch]$AllowLegacy) {
+    if(!(Test-Path -LiteralPath $Path)){return $false}
+    $entry=Get-Item -LiteralPath $Path -Force
+    if($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+    try{$link=Open-TrialLink $Path}catch{return $false}
+    if($link.WorkingDirectory -ine $TrialRoot){return $false}
+    if($Startup){return ($link.TargetPath -ieq $TrialSettingsExe -and $link.Arguments -ceq '--sync-shortcut')}
+    return (!$link.Arguments -and ($link.TargetPath -ieq $TrialSettingsExe -or ($AllowLegacy -and $link.TargetPath -ieq $TrialSettingsCmd)))
+}
+function Test-OwnedShortcut {Test-TrialLink $TrialShortcut -AllowLegacy}
+function Test-OwnedStartup {Test-TrialLink $TrialStartup -Startup}
+function New-TrialLaunchTransaction([switch]$Update) {
+    $nonce=[guid]::NewGuid().ToString('N')
+    foreach($path in $TrialShortcut,$TrialStartup){
+        $startup=$path -ieq $TrialStartup
+        $label=if($startup){'Startup'}else{'Settings'}
+        $exists=Test-Path -LiteralPath $path
+        if($exists -and (!$Update -or !(Test-TrialLink $path -Startup:$startup -AllowLegacy))){throw "The $label link already exists and cannot be replaced safely."}
+        if($Update -and !$startup -and !$exists){throw 'The KongStroke Settings link is missing.'}
+        $keep=$exists -and (Test-TrialLink $path -Startup:$startup)
+        $dir=[IO.Path]::GetDirectoryName($path)
+        if(!(Test-Path -LiteralPath $dir -PathType Container)){throw "The current user's $label folder is missing."}
+        # Never put an executable staging link directly in Startup: an interrupted
+        # install must not leave a second item that Explorer can run at sign-in.
+        $scratch=if($startup){Join-Path $dir ".$nonce.$label"}else{$null}
+        $incomingDir=if($scratch){$scratch}else{$dir}
+        [pscustomobject]@{
+            Path=$path;Startup=$startup;Incoming=(Join-Path $incomingDir ".$nonce.$label.lnk");Backup=(Join-Path $dir ".$nonce.$label.bak")
+            Scratch=$scratch;ScratchCreated=$false
+            Original=if($exists){(Get-FileHash -LiteralPath $path).Hash}else{$null}
+            Keep=$keep;Attempted=$false;Installed=$null
+        }
+    }
+}
+function Set-TrialLaunchLinks($Transaction) {
+    Assert-TrialRegularFile $TrialSettingsExe
+    foreach($entry in $Transaction){
+        if($entry.Keep){continue}
+        if($entry.Scratch){
+            New-Item -Path $entry.Scratch -ItemType Directory | Out-Null
+            $entry.ScratchCreated=$true
+        }
+        $link=Open-TrialLink $entry.Incoming
+        $link.TargetPath=$TrialSettingsExe
+        $link.WorkingDirectory=$TrialRoot
+        $link.Arguments=if($entry.Startup){'--sync-shortcut'}else{''}
+        $link.WindowStyle=1
+        $icon=Join-Path $TrialRoot 'KongStroke.ico'
+        if(!$entry.Startup -and (Test-Path -LiteralPath $icon -PathType Leaf)){$link.IconLocation=$icon+',0'}
+        $link.Save()
+        if(!(Test-TrialLink $entry.Incoming -Startup:$entry.Startup)){throw 'The staged KongStroke link failed validation.'}
+        $entry.Installed=(Get-FileHash -LiteralPath $entry.Incoming).Hash
+        if($entry.Original){
+            if(!(Test-OwnedShortcut) -or (Get-FileHash -LiteralPath $entry.Path).Hash -ne $entry.Original){throw 'The KongStroke Settings link changed during update.'}
+        }
+        $entry.Attempted=$true
+        if($entry.Original){[IO.File]::Replace($entry.Incoming,$entry.Path,$entry.Backup)}else{[IO.File]::Move($entry.Incoming,$entry.Path)}
+        if(!(Test-TrialLink $entry.Path -Startup:$entry.Startup) -or (Get-FileHash -LiteralPath $entry.Path).Hash -ne $entry.Installed){throw 'The installed KongStroke link failed readback.'}
+    }
+}
+function Undo-TrialLaunchLinks($Transaction) {
+    $issues=@()
+    for($i=$Transaction.Count-1;$i -ge 0;$i--){
+        $entry=$Transaction[$i]
+        try {
+            Restore-TrialFile $entry.Path $entry.Original $entry.Installed $entry.Backup $entry.Attempted
+        }catch{$issues+=@("$($entry.Path): $($_.Exception.Message); backup: $($entry.Backup)")}
+    }
+    if($issues.Count){throw ($issues -join '; ')}
+}
+function Complete-TrialLaunchLinks($Transaction,[switch]$Commit,[switch]$RollbackVerified) {
+    if(!$Commit -and !$RollbackVerified){return}
+    foreach($entry in $Transaction){
+        if($entry.Keep){continue}
+        try{
+            if(!$entry.Scratch -or $entry.ScratchCreated){[IO.File]::Delete($entry.Incoming)}
+            if($entry.ScratchCreated){[IO.Directory]::Delete($entry.Scratch)}
+            Clear-TrialFileBackup $entry.Backup
+        }catch{Write-Warning 'A temporary KongStroke link file could not be removed.'}
+    }
 }
 function Remove-TrialPreferences([string]$Path=$TrialPrefs) {
     # The learned-character counts live in a child key, so the tree must be
@@ -77,7 +159,10 @@ function Remove-TrialPreferences([string]$Path=$TrialPrefs) {
     if(Test-Path -LiteralPath $Path){throw "The KongStroke settings folder could not be removed: $Path"}
 }
 function Remove-OwnedShortcut {
-    if(Test-OwnedShortcut){Remove-Item -LiteralPath $TrialShortcut}
+    if(Test-OwnedShortcut){Remove-Item -LiteralPath $TrialShortcut -Force}
+}
+function Remove-OwnedStartup {
+    if(Test-OwnedStartup){Remove-Item -LiteralPath $TrialStartup -Force}
 }
 function Test-TrialDllPath([string]$Path,[string]$Root) {
     if(!$Path -or ![IO.Path]::IsPathRooted($Path)){return $false}
@@ -87,6 +172,38 @@ function Test-TrialDllPath([string]$Path,[string]$Root) {
 function Assert-TrialRegularFile([string]$Path) {
     $item=Get-Item -LiteralPath $Path -Force
     if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Not a regular file: $Path"}
+}
+function Get-TrialFileHashOrAbsent([string]$Path) {
+    try{$item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop}
+    catch [Management.Automation.ItemNotFoundException]{return $null}
+    if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw "Not a regular file: $Path"}
+    (Get-FileHash -LiteralPath $Path -ErrorAction Stop).Hash
+}
+function Restore-TrialFile([string]$Path,[string]$Original,[string]$Installed,[string]$Backup,[bool]$Attempted) {
+    $actual=[string](Get-TrialFileHashOrAbsent $Path)
+    if($actual -ceq $Original){return} # includes a target that was and still is absent
+    if(!$Attempted -or ($actual -and $actual -cne $Installed)){throw 'Unexpected target bytes; not overwriting or deleting them.'}
+
+    if($Original){
+        # ReplaceFile can move the old file to the backup before throwing (e.g. Win32 1177).
+        # Only a byte-verified backup can restore it; leave that backup intact until rollback verifies.
+        if((Get-TrialFileHashOrAbsent $Backup) -cne $Original){throw 'The original backup is missing or does not match.'}
+        $restore=$Backup+'.restore'
+        [IO.File]::Copy($Backup,$restore)
+        try {
+            if($actual){[IO.File]::Replace($restore,$Path,($Backup+'.discard'))}
+            else{[IO.File]::Move($restore,$Path)}
+        }catch{
+            # The recovery operation can also report an error after changing files.
+            if((Get-TrialFileHashOrAbsent $Path) -cne $Original){throw}
+        }
+    }else{
+        [IO.File]::Delete($Path)
+    }
+    if([string](Get-TrialFileHashOrAbsent $Path) -cne $Original){throw 'Original bytes or absence did not verify.'}
+}
+function Clear-TrialFileBackup([string]$Backup) {
+    foreach($path in $Backup,($Backup+'.restore'),($Backup+'.discard')){[IO.File]::Delete($path)}
 }
 function Enter-TrialMaintenance {
     $mutex=[Threading.Mutex]::new($false,'Global\KongStrokeTrial-Maintenance-2EDC4144')

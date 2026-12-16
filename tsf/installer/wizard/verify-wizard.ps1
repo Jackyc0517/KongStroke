@@ -11,6 +11,7 @@ $arp='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HongKongStrokeTr
 $clsid='{2EDC4144-84A4-471B-AFB8-126EB0D4518B}'
 $profile='0404:{2EDC4144-84A4-471B-AFB8-126EB0D4518B}{E9CFA3DB-F866-45AC-9399-A5B67D38CEC2}'
 $shortcut=Join-Path ([Environment]::GetFolderPath('Programs')) ((-join (0x6E2F,0x7B46,0x8A2D,0x5B9A|ForEach-Object {[char]$_}))+'.lnk')
+$startup=Join-Path ([Environment]::GetFolderPath('Startup','DoNotVerify')) 'KongStroke Shortcut Sync.lnk'
 $com="HKLM:\SOFTWARE\Classes\CLSID\$clsid"
 function Inputs([bool]$ExcludeTrial){
     $langs=Get-WinUserLanguageList
@@ -49,7 +50,7 @@ function Shot($window,[string]$name){
 }
 function Log([string]$text){$text|Add-Content -LiteralPath (Join-Path $Evidence 'wizard-trace.txt')}
 $before=Inputs $false;$default=DefaultTip
-Check (!(Test-Path $root) -and !(Test-Path $com) -and !(Test-Path $arp) -and !(Test-Path $shortcut)) 'Trial is already present'
+Check (!(Test-Path $root) -and !(Test-Path $com) -and !(Test-Path $arp) -and !(Test-Path $shortcut) -and !(Test-Path $startup)) 'Trial is already present'
 $cancel=Start-Process -FilePath $exe -PassThru
 $preview=WaitFor {GetWindow '港筆安裝精靈'} 'No wizard for cancellation test'
 ClickButton $preview '取消'
@@ -70,10 +71,15 @@ ClickButton $w '完成'
 Check ($setup.WaitForExit(8000) -and $setup.ExitCode -eq 0) 'Installer did not exit successfully'
 Check ((Test-Path $com) -and (Test-Path $arp) -and (Test-Path $shortcut)) 'Registration, Start menu shortcut or app entry missing'
 $iconPath=Join-Path $root 'KongStroke.ico'
-Check ((Get-ItemPropertyValue -LiteralPath $arp -Name DisplayName) -eq '港筆 (KongStroke)' -and (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion) -eq '10.5.15') 'App name or version mismatch'
+Check ((Get-ItemPropertyValue -LiteralPath $arp -Name DisplayName) -eq '港筆 (KongStroke)' -and (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion) -eq '10.5.18') 'App name or version mismatch'
 $nativeStatus=& (Join-Path $root 'trial-setup.exe') status
 Check ($LASTEXITCODE -eq 0 -and ($nativeStatus -contains 'trial_categories: keyboard=true ui_element=true immersive=true systray=true')) 'TSF compatibility categories or COM interfaces failed readback'
 $link=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$launcher=Join-Path $root 'KongStrokeSettings.exe'
+Check ((Test-Path -LiteralPath $launcher -PathType Leaf) -and $link.TargetPath -ieq $launcher -and !$link.Arguments -and $link.WorkingDirectory -ieq $root) 'Settings link is not using the console-free launcher'
+Check (Test-Path -LiteralPath $startup -PathType Leaf) 'The current user Startup link is missing'
+$login=(New-Object -ComObject WScript.Shell).CreateShortcut($startup)
+Check ($login.TargetPath -ieq $launcher -and $login.Arguments -ceq '--sync-shortcut' -and $login.WorkingDirectory -ieq $root) 'Startup link must run one-shot sync only'
 Check ((Test-Path $iconPath -PathType Leaf) -and $link.IconLocation -eq ($iconPath+',0') -and (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayIcon) -eq $iconPath) 'New icon is not installed or linked'
 . (Join-Path $root 'Settings.ps1') -LoadOnly
 $settings=New-AppearanceWindow 'Software\HKStrokeTrial' $root
@@ -91,8 +97,12 @@ $hadChinese=@(($before|ConvertFrom-Json)|Where-Object {$_.Tag -in 'zh-TW','zh-Ha
 if($hadChinese){Check ($without -eq $before) 'Pre-existing language, TIP or preference changed'}
 $env:PSModulePath="$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules"
 $powershell=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$p=Start-Process -FilePath $powershell -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $root 'Settings.ps1')) -PassThru
-try{$null=WaitFor {$p.Refresh();$p.MainWindowHandle -ne 0} 'Installed settings window did not open'}finally {if(!$p.HasExited){[void]$p.CloseMainWindow();Check ($p.WaitForExit(5000)) 'Settings did not close'}}
+$sync=Start-Process -FilePath $login.TargetPath -ArgumentList $login.Arguments -PassThru
+Check ($sync.WaitForExit(8000) -and $sync.ExitCode -eq 0) 'Startup helper did not complete one-shot sync successfully'
+Start-Process -FilePath $shortcut
+$settingsProcess=WaitFor {Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowTitle -eq '港筆 — 設定'} | Select-Object -First 1} 'Installed Start menu link did not open Settings'
+[void]$settingsProcess.CloseMainWindow()
+Check ($settingsProcess.WaitForExit(5000)) 'Settings did not close'
 for($i=1;$i -le 2;$i++){
     & $powershell -NoProfile -STA -ExecutionPolicy Bypass -File $TypingFixture -TracePath (Join-Path $Evidence "typing-$i.txt") -RequireMove
     if(!$LASTEXITCODE){break}
@@ -122,7 +132,7 @@ try {
     $null=WaitFor {!(GetWindow '港筆卸載精靈')} 'Uninstall wizard did not close'
     Check (Test-Path -LiteralPath $iconPath) 'Locked icon should remain until Windows can delete it'
 } finally {$iconLock.Dispose()}
-Check (!(Test-Path $com) -and !(Test-Path $arp) -and !(Test-Path $shortcut) -and !(Test-Path 'HKCU:\Software\HKStrokeTrial')) 'Uninstall left COM, app entry, shortcut or settings'
+Check (!(Test-Path $com) -and !(Test-Path $arp) -and !(Test-Path $shortcut) -and !(Test-Path $startup) -and !(Test-Path $launcher) -and !(Test-Path 'HKCU:\Software\HKStrokeTrial')) 'Uninstall left COM, app entry, launcher, links or settings'
 Check (!(Test-Path "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$clsid") -and !(Test-Path "HKCU:\SOFTWARE\Microsoft\CTF\TIP\$clsid")) 'Uninstall left the TSF profile'
 Check ((Inputs $false) -eq $before -and (DefaultTip) -eq $default) 'Original keyboards were not restored'
 $pending=Test-Path $root

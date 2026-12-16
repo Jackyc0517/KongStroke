@@ -35,6 +35,21 @@ function Write-Appearance([string]$Key,[ValidateRange(0,2)][int]$Theme,[Validate
         }
     } finally {$r.Dispose()}
 }
+function Test-InstalledShortcutContext([string]$Key,[string]$ScriptDirectory) {
+    if($Key -ine 'Software\HKStrokeTrial'){return $false}
+    $programFiles=[Environment]::GetFolderPath('ProgramFiles')
+    if(!$programFiles -or $ScriptDirectory -ine (Join-Path $programFiles 'HongKongStrokeTrial')){return $false}
+    $arp=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HongKongStrokeTrial')
+    if(!$arp){return $false}
+    try{return ($arp.GetValue('InstallLocation') -ieq $ScriptDirectory)}finally{$arp.Dispose()}
+}
+function Invoke-InstalledShortcutSync([string]$Key,[string]$ScriptDirectory) {
+    if(!(Test-InstalledShortcutContext $Key $ScriptDirectory)){return}
+    $helper=Join-Path $ScriptDirectory 'KongStrokeSettings.exe'
+    $process=Start-Process -FilePath $helper -ArgumentList '--sync-shortcut' -Wait -PassThru -ErrorAction Stop
+    try{if($process.ExitCode -ne 0){throw "Shortcut synchronization failed (exit $($process.ExitCode))."}}
+    finally{$process.Dispose()}
+}
 function Clear-CommonCharacterData([string]$Key) {
     $mutex=[Threading.Mutex]::new($false,'Local\KongStroke.CommonChars.V1'); $held=$false
     try{
@@ -330,6 +345,8 @@ function New-AppearanceWindow([string]$Key,[string]$AssetDirectory,[scriptblock]
     $reset.Add_Click({$sizeChoice.SelectedIndex=1;$themeChoice.SelectedIndex=0;$layoutChoice.SelectedIndex=0;$animationChoice.SelectedIndex=0;$glass.IsChecked=$false;$material.SelectedIndex=0;$inputLayout.SelectedIndex=0;$modeShortcut.SelectedIndex=0;if($brandAvailable){$taskbarIcon.SelectedIndex=0};$status.Text='已還原外觀預覽；常用字學習的選擇不變。撳「儲存」先會套用。'}.GetNewClosure())
     $cancel.Add_Click({$window.Close()}.GetNewClosure())
     $persist=${function:Write-Appearance}
+    $sync=${function:Invoke-InstalledShortcutSync}
+    $scriptDirectory=$PSScriptRoot
     $save.Add_Click({
         # Save the per-user choices first so a cancelled or refused
         # administrator prompt can never discard a privacy decision.
@@ -337,6 +354,12 @@ function New-AppearanceWindow([string]$Key,[string]$AssetDirectory,[scriptblock]
             & $persist $Key $themeChoice.SelectedIndex ([int]$sizeChoice.SelectedItem.Tag) $layoutChoice.SelectedIndex $animationChoice.SelectedIndex ([int][bool]$glass.IsChecked) $material.SelectedIndex $inputLayout.SelectedIndex $modeShortcut.SelectedIndex ([int][bool]$learn.IsChecked)
         }
         catch { $status.Text='未能儲存設定。'; $status.ToolTip=$_.Exception.Message; return }
+        try { & $sync $Key $scriptDirectory }
+        catch {
+            $status.Text='個人設定已儲存，但未能即時套用切換鍵；請撳「儲存」重試。'
+            $status.ToolTip=$_.Exception.Message
+            return
+        }
         if($brandAvailable -and $taskbarIcon.SelectedIndex -ne $initialBrand){
             try {
                 & $SaveBrand $taskbarIcon.SelectedIndex

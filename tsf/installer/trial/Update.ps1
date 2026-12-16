@@ -37,10 +37,10 @@ try {
     Assert-ProtectedDirectory $knownProgramFiles
     Assert-ProtectedDirectory $PSScriptRoot
     Assert-ProtectedDirectory $TrialRoot
-    if(!(Test-OwnedShortcut)){throw 'KongStroke settings shortcut is missing or does not match this installation.'}
+
     $langs=Get-WinUserLanguageList
     if(@(foreach($language in $langs){foreach($tip in $language.InputMethodTips){if($tip -eq $TrialTip){$tip}}}).Count -ne 1){throw 'KongStroke is not enabled exactly once for this Windows account.'}
-    Invoke-TrialInPlaceUpdate $TrialRoot $PSScriptRoot $Release $com $profile $arp
+    Invoke-TrialInPlaceUpdate $TrialRoot $PSScriptRoot $Release $com $profile $arp -RegisterLaunchLinks
     Write-Output 'Updated. Windows was not restarted and input preferences were not changed.'
 }finally{
     foreach($reg in $profile,$com,$arp){if($reg){$reg.Dispose()}}

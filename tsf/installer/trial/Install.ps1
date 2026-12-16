@@ -10,7 +10,8 @@ if(!$NoPrompt){
     if((Read-Host 'Type YES to install') -cne 'YES'){return}
 }
 if($Wizard -and (Test-Path -LiteralPath $TrialRoot) -and !(Test-Path -LiteralPath $TrialArp) -and !(Test-Path -LiteralPath $TrialCom) -and (Test-TrialRebootPending)){exit 3010}
-if((Test-Path $TrialRoot) -or (Test-Path $TrialArp) -or (Test-Path $TrialCom) -or (Test-Path "HKCU:\Software\Classes\CLSID\$TrialClsid") -or (Test-Path "HKLM:\Software\Microsoft\CTF\TIP\$TrialClsid") -or (Test-Path "HKCU:\Software\Microsoft\CTF\TIP\$TrialClsid") -or (Test-Path $TrialPrefs) -or (Test-Path $TrialShortcut)){throw 'Trial or its exact paths already exist. Uninstall the prior trial before reinstalling.'}
+if((Test-Path $TrialRoot) -or (Test-Path $TrialArp) -or (Test-Path $TrialCom) -or (Test-Path "HKCU:\Software\Classes\CLSID\$TrialClsid") -or (Test-Path "HKLM:\Software\Microsoft\CTF\TIP\$TrialClsid") -or (Test-Path "HKCU:\Software\Microsoft\CTF\TIP\$TrialClsid") -or (Test-Path $TrialPrefs)){throw 'Trial or its exact paths already exist. Uninstall the prior trial before reinstalling.'}
+$launch=@(New-TrialLaunchTransaction)
 foreach($name in $TrialFiles){
     if(!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf)){throw "Package file missing: $name"}
 }
@@ -21,6 +22,8 @@ $addLanguage=-not @($before | Where-Object {$_.LanguageTag -in $TraditionalSlots
 $attemptedRegistration=$false
 $attemptedLanguageWrite=$false
 $started=$false
+$committed=$false
+$rollbackVerified=$false
 try {
     New-Item -ItemType Directory -Path $TrialRoot | Out-Null
     $started=$true
@@ -47,15 +50,11 @@ try {
     if($actual -ne $signature -or (Get-InputOverride) -ne $defaultBefore){throw 'Input list or default changed unexpectedly; rolling back.'}
     New-Item -Path $TrialPrefs | Out-Null
     if($addLanguage){New-ItemProperty -LiteralPath $TrialPrefs -Name 'AddedLanguageTag' -Value $addedSlot.LanguageTag -PropertyType String | Out-Null}
-    $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($TrialShortcut)
-    $shortcut.TargetPath=$TrialSettingsCmd;$shortcut.WorkingDirectory=$TrialRoot;$shortcut.WindowStyle=7
-    if($Wizard){$shortcut.IconLocation=(Join-Path $TrialRoot 'KongStroke.ico')+',0'}
-    $shortcut.Save()
-    if(!(Test-OwnedShortcut)){throw 'Settings shortcut failed readback.'}
+    Set-TrialLaunchLinks $launch
     New-Item -Path $TrialArp | Out-Null
     $uninstall='"{0}" -NoProfile -STA -ExecutionPolicy Bypass -File "{1}"' -f $Ps64,(Join-Path $TrialRoot 'Uninstall.ps1')
     if($Wizard){$uninstall='"'+(Join-Path $TrialRoot 'UninstallHKStroke.exe')+'"'}
-    foreach($entry in @{DisplayName=($TrialDisplay+' (KongStroke)');DisplayVersion='10.5.15';InstallLocation=$TrialRoot;UninstallString=$uninstall}.GetEnumerator()){
+    foreach($entry in @{DisplayName=($TrialDisplay+' (KongStroke)');DisplayVersion='10.5.18';InstallLocation=$TrialRoot;UninstallString=$uninstall}.GetEnumerator()){
         New-ItemProperty -LiteralPath $TrialArp -Name $entry.Key -Value $entry.Value -PropertyType String | Out-Null
     }
     foreach($name in 'NoModify','NoRepair'){New-ItemProperty -LiteralPath $TrialArp -Name $name -Value 1 -PropertyType DWord | Out-Null}
@@ -64,17 +63,23 @@ try {
         New-ItemProperty -LiteralPath $TrialArp -Name 'DisplayIcon' -Value (Join-Path $TrialRoot 'KongStroke.ico') -PropertyType String | Out-Null
     }
     if((Get-ItemPropertyValue -LiteralPath $TrialArp -Name UninstallString) -ne $uninstall){throw 'Uninstaller registration failed readback.'}
+    $committed=$true
     Write-Host 'Installed. Select KongStroke from the taskbar input menu. Open its settings from the Start menu.'
 } catch {
     $why=$_.Exception.Message
     try {
+        $launchFailure=$null
+        try{Undo-TrialLaunchLinks $launch}catch{$launchFailure=$_.Exception.Message}
         if($attemptedLanguageWrite){Set-WinUserLanguageList $before -Force}
         if($attemptedRegistration){Run-TrialSetup 'unregister'}
-        Remove-OwnedShortcut
         if(Test-Path -LiteralPath $TrialPrefs){Remove-TrialPreferences}
         if(Test-Path -LiteralPath $TrialArp){Remove-Item -LiteralPath $TrialArp -Recurse -Force}
         if($started){[void](Remove-TrialFiles)}
         if((Get-InputSignature (Get-WinUserLanguageList)) -ne $signature -or (Get-InputOverride) -ne $defaultBefore){throw 'Original input settings did not verify.'}
+        if($launchFailure){throw $launchFailure}
+        $rollbackVerified=$true
     } catch {throw "Install failed: $why. Rollback needs attention: $($_.Exception.Message)"}
     throw "Install failed; roll back verified: $why"
+} finally {
+    Complete-TrialLaunchLinks $launch -Commit:$committed -RollbackVerified:$rollbackVerified
 }

@@ -22,9 +22,9 @@ jobs:
       - name: Test the dictionary crate
         run: cargo test --locked --lib
       - name: Test the TSF crate
-        run: cargo test --locked --manifest-path tsf/Cargo.toml --features trial --lib
+        run: cargo test --locked --manifest-path tsf/Cargo.toml --features trial --lib --bin KongStrokeSettings -- --test-threads=1
       - name: Build the release binaries
-        run: cargo build --locked --release --manifest-path tsf/Cargo.toml --features trial --target-dir target --lib --bin trial-setup --bin tsf-smoke
+        run: cargo build --locked --release --manifest-path tsf/Cargo.toml --features trial --target-dir target --lib --bin trial-setup --bin tsf-smoke --bin KongStrokeSettings
         env:
           RUSTFLAGS: -C linker=rust-lld -C link-self-contained=yes
       - name: Smoke test the built DLL

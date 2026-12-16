@@ -41,11 +41,12 @@ AI 寫嘅嘢唔會自動啱，所以呢個項目有自動測試（Rust 單元測
 
 ## 安裝
 
-去 [Releases](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載 `KongStroke-Setup-v10.5.15-Win11-x64.exe`（Windows 11 x64），撳兩下開啟，睇完條款就按「安裝」。嗰版頁面同時有兩個安裝檔嘅 SHA-256。
+去 [最新版本](https://github.com/Jackyc0517/KongStroke/releases/latest)，揀啱你嘅 Windows 11 x64 安裝檔：
 
-安裝要你自己個 Windows 管理員帳戶確認 UAC。如果你用第二個帳戶裝，之後更新同卸載都要用返同一個帳戶。
+- **第一次裝**：下載檔名有 `KongStroke-Setup` 嘅 EXE。
+- **已經裝咗**：下載檔名有 `KongStroke-Update` 嘅 EXE。支援嘅舊版本會喺發佈說明列明，唔使先卸載，設定亦會保留。
 
-已經裝緊 10.5.9 至 10.5.14 嘅話，可以直接用 `KongStroke-Update-v10.5.15-Win11-x64.exe` 升級，唔使先卸載，亦唔使重新開機。
+發佈頁有兩個檔案各自嘅 SHA-256。安裝或更新時要確認 UAC；更新同卸載請用返原本安裝港筆嗰個 Windows 管理員帳戶。
 
 裝完喺工作列右下角揀「港筆」，設定就喺開始功能表入面（搵「港筆設定」）。
 

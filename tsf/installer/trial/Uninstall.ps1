@@ -57,10 +57,11 @@ foreach($tag in ($loose+$dropped)){
 }
 Run-TrialSetup 'unregister'
 Remove-OwnedShortcut
+Remove-OwnedStartup
 Remove-TrialPreferences
 $pending=Remove-TrialFiles -PermitReboot
 Remove-Item -LiteralPath $TrialArp
-if((Test-Path $TrialCom) -or (Test-Path $TrialArp) -or (Test-Path $TrialPrefs) -or (Test-OwnedShortcut)){throw 'Uninstall state did not verify.'}
+if((Test-Path $TrialCom) -or (Test-Path $TrialArp) -or (Test-Path $TrialPrefs) -or (Test-OwnedShortcut) -or (Test-OwnedStartup)){throw 'Uninstall state did not verify.'}
 if($pending){Write-Host 'Unregistered. Windows will remove the in-use DLL on the next restart.';if($Wizard){exit 3010}}
 else{Write-Host 'Uninstalled. No restart was requested.'}
 }finally{$maintenance.ReleaseMutex();$maintenance.Dispose()}

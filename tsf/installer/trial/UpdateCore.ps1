@@ -1,6 +1,6 @@
 # Update transaction. The caller supplies only the verified app's paths and already-open registry keys.
 function Invoke-TrialInPlaceUpdate([string]$Root,[string]$Stage,[string]$Release,
-    [Microsoft.Win32.RegistryKey]$Com,[Microsoft.Win32.RegistryKey]$Profile,[Microsoft.Win32.RegistryKey]$Arp) {
+    [Microsoft.Win32.RegistryKey]$Com,[Microsoft.Win32.RegistryKey]$Profile,[Microsoft.Win32.RegistryKey]$Arp,[switch]$RegisterLaunchLinks) {
     if($Release -cnotmatch '^10\.5\.[0-9]{1,6}$'){throw 'Unsupported update version.'}
     $version=[version]$Release
     $old=$Com.GetValue('');$oldIcon=$Profile.GetValue('IconFile');$oldRelease=$Arp.GetValue('DisplayVersion')
@@ -18,76 +18,76 @@ function Invoke-TrialInPlaceUpdate([string]$Root,[string]$Stage,[string]$Release
     $source=Join-Path $Stage 'hk_stroke_tsf.dll'
     Assert-TrialRegularFile $source
     $sourceHash=(Get-FileHash -LiteralPath $source).Hash
-    if(Test-Path -LiteralPath $target){
-        Assert-TrialRegularFile $target
-        if((Get-FileHash -LiteralPath $target).Hash -ne $sourceHash){throw 'This versioned DLL already exists with different contents.'}
-    }
+    $dllOriginal=Get-TrialFileHashOrAbsent $target
+    if($dllOriginal -and $dllOriginal -ne $sourceHash){throw 'This versioned DLL already exists with different contents.'}
     $requiredFiles='Settings.ps1','TrialCommon.ps1','Uninstall.ps1','README.md'
     $files=$requiredFiles+@('ProfileIcon.ps1','ProfilePen.ico','ProfileLight.ico')
+    if($RegisterLaunchLinks){$files+=@('KongStrokeSettings.exe')}
+    $launch=@(if($RegisterLaunchLinks){New-TrialLaunchTransaction -Update})
     $newIcon=if($separateBrand){$oldIcon}else{$target}
     $nonce=[guid]::NewGuid().ToString('N')
     $changes=@(foreach($name in $files){
         $from=Join-Path $Stage $name;$to=Join-Path $Root $name
         Assert-TrialRegularFile $from
-        $exists=Test-Path -LiteralPath $to
-        if($exists -or $name -in $requiredFiles){Assert-TrialRegularFile $to}
         $hash=(Get-FileHash -LiteralPath $from).Hash
-        $originalHash=if($exists){(Get-FileHash -LiteralPath $to).Hash}else{$null}
-        if($originalHash -ne $hash){[pscustomobject]@{
-            Source=$from;Target=$to;Hash=$hash;OriginalHash=$originalHash;Existing=$exists;Backup=(Join-Path $Stage "$nonce.$name.bak");Incoming=(Join-Path $Stage "$nonce.$name.incoming");Applied=$false
-        }}
+        $originalHash=Get-TrialFileHashOrAbsent $to
+        if(!$originalHash -and $name -in $requiredFiles){throw "Required installed file is missing: $to"}
+        [pscustomobject]@{
+            Source=$from;Target=$to;Hash=$hash;OriginalHash=$originalHash;Backup=(Join-Path $Stage "$nonce.$name.bak");Incoming=(Join-Path $Stage "$nonce.$name.incoming");Attempted=$false
+        }
     })
     $incomingDll=Join-Path $Stage "$nonce.dll.incoming"
-    $createdDll=$false;$wroteCom=$false;$wroteIcon=$false;$wroteVersion=$false;$verified=$false
+    $dllAttempted=$false;$wroteCom=$false;$wroteIcon=$false;$wroteVersion=$false;$verified=$false;$rollbackVerified=$false
     try {
-        if(!(Test-Path -LiteralPath $target)){
+        if(!$dllOriginal){
             [IO.File]::Copy($source,$incomingDll)
             if((Get-FileHash -LiteralPath $incomingDll).Hash -ne $sourceHash){throw 'Copied DLL does not match the package.'}
+            $dllAttempted=$true
             [IO.File]::Move($incomingDll,$target)
-            $createdDll=$true
         }
         foreach($change in $changes){
+            if($change.Hash -ceq $change.OriginalHash){continue}
             [IO.File]::Copy($change.Source,$change.Incoming)
-            if($change.Existing){[IO.File]::Replace($change.Incoming,$change.Target,$change.Backup)}else{[IO.File]::Move($change.Incoming,$change.Target)}
-            $change.Applied=$true
+            if((Get-TrialFileHashOrAbsent $change.Target) -cne $change.OriginalHash){throw "An installed file changed during update: $($change.Target)"}
+            $change.Attempted=$true
+            if($change.OriginalHash){[IO.File]::Replace($change.Incoming,$change.Target,$change.Backup)}else{[IO.File]::Move($change.Incoming,$change.Target)}
             if((Get-FileHash -LiteralPath $change.Target).Hash -ne $change.Hash){throw 'An updated file did not verify.'}
         }
         if($Com.GetValue('') -cne $old -or $Profile.GetValue('IconFile') -cne $oldIcon -or $Arp.GetValue('DisplayVersion') -cne $oldRelease){throw 'KongStroke changed during update.'}
         if($old -ine $target){$Com.SetValue('',$target,'String');$wroteCom=$true}
         if($oldIcon -ine $newIcon){$Profile.SetValue('IconFile',$newIcon,'String');$wroteIcon=$true}
+        if($RegisterLaunchLinks){Set-TrialLaunchLinks $launch}
         if($oldRelease -cne $Release){$Arp.SetValue('DisplayVersion',$Release,'String');$wroteVersion=$true}
         if($Com.GetValue('') -ine $target -or $Profile.GetValue('IconFile') -ine $newIcon -or $Arp.GetValue('DisplayVersion') -cne $Release){throw 'The new DLL path or version did not verify.'}
         $verified=$true
     } catch {
         $failure=$_.Exception.Message
+        $issues=@()
+        try{Undo-TrialLaunchLinks $launch}catch{$issues+=@($_.Exception.Message)}
+        try{if($wroteVersion){$Arp.SetValue('DisplayVersion',$oldRelease,'String')}}catch{$issues+=@("DisplayVersion: $($_.Exception.Message)")}
+        try{if($wroteIcon){$Profile.SetValue('IconFile',$oldIcon,'String')}}catch{$issues+=@("IconFile: $($_.Exception.Message)")}
+        try{if($wroteCom){$Com.SetValue('',$old,'String')}}catch{$issues+=@("COM server: $($_.Exception.Message)")}
+        for($i=$changes.Count-1;$i -ge 0;$i--){
+            $c=$changes[$i]
+            try{Restore-TrialFile $c.Target $c.OriginalHash $c.Hash $c.Backup $c.Attempted}
+            catch{$issues+=@("$($c.Target): $($_.Exception.Message); backup: $($c.Backup)")}
+        }
         try {
-            if($wroteVersion){$Arp.SetValue('DisplayVersion',$oldRelease,'String')}
-            if($wroteIcon){$Profile.SetValue('IconFile',$oldIcon,'String')}
-            if($wroteCom){$Com.SetValue('',$old,'String')}
-            for($i=$changes.Count-1;$i -ge 0;$i--){
-                $c=$changes[$i]
-                if($c.Applied){
-                    if($c.Existing){
-                        [IO.File]::Replace($c.Backup,$c.Target,$c.Incoming)
-                        if((Get-FileHash -LiteralPath $c.Target).Hash -ne $c.OriginalHash){throw 'A restored file did not verify.'}
-                    }else{
-                        [IO.File]::Delete($c.Target)
-                        if(Test-Path -LiteralPath $c.Target){throw 'A new file could not be removed.'}
-                    }
-                }
-            }
             if($Com.GetValue('') -cne $old -or $Profile.GetValue('IconFile') -cne $oldIcon -or $Arp.GetValue('DisplayVersion') -cne $oldRelease){throw 'Original registry values did not verify.'}
-            if($createdDll){
-                # A host might have loaded it between switching the pointer and rolling it back.
-                # Keep that unused file if locked; never enqueue deletion during an update.
-                try{[IO.File]::Delete($target)}catch [IO.IOException]{}
-            }
-        }catch{throw "Update failed: $failure. Rollback needs attention: $($_.Exception.Message). Backups: $Stage"}
+            # Only delete the DLL once the original pointers verify. A locked DLL means
+            # absence could not be verified; never enqueue deletion during an update.
+            Restore-TrialFile $target $dllOriginal $sourceHash '' $dllAttempted
+        }catch{$issues+=@("$target`: $($_.Exception.Message)")}
+        if($issues.Count){throw "Update failed: $failure. Rollback needs attention: $($issues -join '; '). Backups: $Stage"}
+        $rollbackVerified=$true
         throw "Update failed; rollback verified: $failure"
     } finally {
-        foreach($c in $changes){
-            try{[IO.File]::Delete($c.Incoming);if($verified){[IO.File]::Delete($c.Backup)}}catch{Write-Warning 'A temporary update file could not be removed.'}
+        Complete-TrialLaunchLinks $launch -Commit:$verified -RollbackVerified:$rollbackVerified
+        if($verified -or $rollbackVerified){
+            foreach($c in $changes){
+                try{[IO.File]::Delete($c.Incoming);Clear-TrialFileBackup $c.Backup}catch{Write-Warning 'A temporary update file could not be removed.'}
+            }
+            try{[IO.File]::Delete($incomingDll)}catch{Write-Warning 'A temporary DLL copy could not be removed.'}
         }
-        try{[IO.File]::Delete($incomingDll)}catch{Write-Warning 'A temporary DLL copy could not be removed.'}
     }
 }

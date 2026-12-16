@@ -27,12 +27,12 @@ CRCCheck force
 BrandingText "港筆 | Windows 11 x64"
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "10.5.15.0"
-VIFileVersion "10.5.15.0"
+VIProductVersion "10.5.18.0"
+VIFileVersion "10.5.18.0"
 VIAddVersionKey /LANG=1028 "ProductName" "港筆"
 VIAddVersionKey /LANG=1028 "FileDescription" "港筆安裝精靈"
-VIAddVersionKey /LANG=1028 "ProductVersion" "10.5.15"
-VIAddVersionKey /LANG=1028 "FileVersion" "10.5.15"
+VIAddVersionKey /LANG=1028 "ProductVersion" "10.5.18"
+VIAddVersionKey /LANG=1028 "FileVersion" "10.5.18"
 VIAddVersionKey /LANG=1028 "LegalCopyright" "KongStroke contributors"
 Var Stage
 Var RestartHint
@@ -107,6 +107,7 @@ Function CleanStage
     Delete "$Stage\trial-setup.exe"
     Delete "$Stage\Settings.ps1"
     Delete "$Stage\Settings.cmd"
+    Delete "$Stage\KongStrokeSettings.exe"
     Delete "$Stage\SourceHanSansHC-Regular.otf"
     Delete "$Stage\OFL-SourceHanSans.txt"
     Delete "$Stage\TrialCommon.ps1"
@@ -149,6 +150,7 @@ Section "安裝港筆"
   File "${PAYLOAD}/trial-setup.exe"
   File "${PAYLOAD}/Settings.ps1"
   File "${PAYLOAD}/Settings.cmd"
+  File "${PAYLOAD}/KongStrokeSettings.exe"
   File "${PAYLOAD}/SourceHanSansHC-Regular.otf"
   File "${PAYLOAD}/OFL-SourceHanSans.txt"
   File "${WORKERS}/TrialCommon.ps1"

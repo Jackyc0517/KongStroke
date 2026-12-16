@@ -6,7 +6,7 @@ $root=Join-Path $env:ProgramFiles 'HongKongStrokeTrial'
 $trial='0404:{2EDC4144-84A4-471B-AFB8-126EB0D4518B}{E9CFA3DB-F866-45AC-9399-A5B67D38CEC2}'
 $key='HKLM:\SOFTWARE\Classes\CLSID\{2EDC4144-84A4-471B-AFB8-126EB0D4518B}'
 $arp='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HongKongStrokeTrial'
-$name=-join (0x9999,0x6E2F,0x7B46,0x5283,0x8A2D,0x5B9A | ForEach-Object {[char]$_})
+$name=-join (0x6E2F,0x7B46,0x8A2D,0x5B9A | ForEach-Object {[char]$_})
 $shortcut=Join-Path ([Environment]::GetFolderPath('Programs')) ($name+'.lnk')
 function Snapshot {
     $languages=Get-WinUserLanguageList
@@ -32,7 +32,13 @@ if(@(($before | ConvertFrom-Json) | Where-Object {$_.Language -in 'zh-TW','zh-Ha
 $expected=Get-FileHash -LiteralPath (Join-Path $Package 'hk_stroke_tsf.dll')
 Check ((Get-FileHash -LiteralPath (Join-Path $root 'hk_stroke_tsf.dll')).Hash -eq $expected.Hash) 'Installed DLL differs'
 $wsh=New-Object -ComObject WScript.Shell
-Check ($wsh.CreateShortcut($shortcut).TargetPath -eq (Join-Path $root 'Settings.cmd')) 'Settings shortcut target wrong'
+$launcher=Join-Path $root 'KongStrokeSettings.exe'
+$startup=Join-Path ([Environment]::GetFolderPath('Startup','DoNotVerify')) 'KongStroke Shortcut Sync.lnk'
+$link=$wsh.CreateShortcut($shortcut)
+Check ($link.TargetPath -ieq $launcher -and !$link.Arguments -and $link.WorkingDirectory -ieq $root) 'Settings shortcut target wrong'
+Check (Test-Path -LiteralPath $startup -PathType Leaf) 'Login shortcut missing'
+$login=$wsh.CreateShortcut($startup)
+Check ($login.TargetPath -ieq $launcher -and $login.Arguments -ceq '--sync-shortcut' -and $login.WorkingDirectory -ieq $root) 'Login shortcut command wrong'
 $registered=$false
 for($i=0;$i -lt 12;$i++){
     $status=& (Join-Path $root 'trial-setup.exe') status
@@ -41,11 +47,19 @@ for($i=0;$i -lt 12;$i++){
 }
 Check $registered "TSF verify failed: $status (exit $LASTEXITCODE)"
 $pwsh=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$p=Start-Process -FilePath $pwsh -ArgumentList "-NoProfile -STA -ExecutionPolicy Bypass -File `"$root\Settings.ps1`"" -PassThru
+$title=$name.Insert(2,(' '+[char]0x2014+' '))
+$existing=@(Get-Process -Name powershell -ErrorAction SilentlyContinue | ForEach-Object Id)
+$p=$null
+Start-Process -FilePath $shortcut
 try {
-    for($i=0;$i -lt 32;$i++){$p.Refresh();if($p.MainWindowHandle -ne 0){break};Start-Sleep -Milliseconds 250}
-    Check ($p.MainWindowHandle -ne 0) 'Installed settings did not open'
-} finally { if(!$p.HasExited){[void]$p.CloseMainWindow(); if(!$p.WaitForExit(4000)){throw 'Installed settings did not close'}} }
+    for($i=0;$i -lt 32;$i++){
+        $p=Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object {
+            $_.Id -notin $existing -and $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ceq $title
+        } | Select-Object -First 1
+        if($p){break};Start-Sleep -Milliseconds 250
+    }
+    Check ($null -ne $p) 'Installed Start Menu shortcut did not open a new Settings window'
+} finally { if($p -and !$p.HasExited){[void]$p.CloseMainWindow(); if(!$p.WaitForExit(4000)){throw 'Installed settings did not close'}} }
 . (Join-Path $root 'Settings.ps1') -LoadOnly
 Write-Appearance 'Software\HKStrokeTrial' 2 28 0 1
 Check ((Read-Appearance 'Software\HKStrokeTrial').Animation -eq 1) 'Trial preference save wrong path'
@@ -57,7 +71,7 @@ if(Test-Path (Join-Path $Package 'TrialTypingFixture.ps1')) {
     Check ($LASTEXITCODE -eq 0) "Installed trial typing fixture exit $LASTEXITCODE"
 }
 $uninstall=Join-Path $root 'Uninstall.ps1'; & $uninstall -NoPrompt
-Check (!(Test-Path $key) -and !(Test-Path $arp) -and !(Test-Path $shortcut) -and !(Test-Path 'HKCU:\Software\HKStrokeTrial')) 'Uninstall left registration, shortcut or settings'
+Check (!(Test-Path $key) -and !(Test-Path $arp) -and !(Test-Path $shortcut) -and !(Test-Path $startup) -and !(Test-Path $launcher) -and !(Test-Path 'HKCU:\Software\HKStrokeTrial')) 'Uninstall left registration, launcher, links or settings'
 Check (!(Test-Path 'HKLM:\Software\Microsoft\CTF\TIP\{2EDC4144-84A4-471B-AFB8-126EB0D4518B}') -and !(Test-Path 'HKCU:\Software\Microsoft\CTF\TIP\{2EDC4144-84A4-471B-AFB8-126EB0D4518B}')) 'Uninstall left the TSF profile'
 Check ((Count-Trial) -eq 0) 'Trial TIP remains after uninstall'
 Check ((Snapshot) -eq $before -and (Override) -eq $default) 'Original keyboard list or default not restored'

@@ -7,9 +7,9 @@ impl Shortcut {
     pub(crate) fn saved(n:u32)->Self {match n {1=>Self::LeftShift,2=>Self::RightShift,3=>Self::AltGrave,_=>Self::Off}}
 }
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Options {pub flipped:bool,pub shortcut:Shortcut}
+pub(crate) struct Options {pub flipped:bool}
 impl Options {
-    pub fn configured()->Self { Self {flipped:user_dword(PREFERENCES,w!("StrokeLayout"))==Some(1),shortcut:Shortcut::saved(user_dword(PREFERENCES,w!("ModeShortcut")).unwrap_or_default())} }
+    pub fn configured()->Self { Self {flipped:user_dword(PREFERENCES,w!("StrokeLayout"))==Some(1)} }
     pub fn remap(self,key:usize)->usize {
         if !self.flipped {return key;}
         b"JKLUIO".iter().position(|&k| usize::from(k)==key).map_or(key,|i|usize::from(b"UIOJKL"[i]))
@@ -73,7 +73,7 @@ mod tests {
     use super::*;
     #[test]
     fn swapped_rows_keep_all_strokes_and_keys_outside_layout() {
-        let flipped=Options {flipped:true,..Default::default()};
+        let flipped=Options {flipped:true};
         assert_eq!(b"JKLUIO".map(|k|flipped.remap(k as usize) as u8),*b"UIOJKL");
         assert_eq!(flipped.remap(b'Q' as usize),b'Q' as usize);
     }

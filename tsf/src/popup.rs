@@ -1,5 +1,6 @@
 use crate::state::{PAGE_SIZE, Preview};
-use std::{cell::{Cell, RefCell}, ffi::c_void, rc::Rc, time::Instant};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
+pub(crate) use crate::preferences::{PREFERENCES, read_user_dword};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -9,21 +10,15 @@ mod glyph;
 mod surface;
 mod animation;
 mod glass;
+pub(crate) mod mode_hint;
+mod mode_hint_layout;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
 mod glass_lab;
 use animation::Animation;
 
-#[cfg(feature="trial")]
-pub(crate) const PREFERENCES: PCWSTR = w!(r"Software\HKStrokeTrial");
-#[cfg(not(feature="trial"))]
-pub(crate) const PREFERENCES: PCWSTR = w!(r"Software\HKStrokeSandboxTest");
 const PERSONALIZE: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn RegGetValueW(key: isize, sub: PCWSTR, name: PCWSTR, flags: u32, kind: *mut u32, data: *mut c_void, bytes: *mut u32) -> i32;
-}
 #[link(name = "user32")]
 unsafe extern "system" { fn GetDpiForWindow(hwnd: HWND) -> u32; }
 
@@ -37,12 +32,6 @@ unsafe extern "system" {
 
 pub(crate) fn user_dword(path: PCWSTR, name: PCWSTR) -> Option<u32> {
     read_user_dword(path,name).ok()
-}
-
-pub(crate) fn read_user_dword(path: PCWSTR, name: PCWSTR) -> std::result::Result<u32,i32> {
-    let (mut value, mut size) = (0u32, 4u32);
-    let rc = unsafe { RegGetValueW(0x80000001u32 as i32 as isize, path, name, 0x10, std::ptr::null_mut(), (&mut value as *mut u32).cast(), &mut size) };
-    if rc != 0 {Err(rc)} else if size != 4 {Err(13)} else {Ok(value)}
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +262,11 @@ impl GlassMaterial {
 }
 
 impl Popup {
+    fn renderer(&self) -> Result<Rc<surface::Renderer>> {
+        let mut slot=self.renderer.borrow_mut();
+        if slot.is_none(){*slot=Some(Rc::new(surface::Renderer::new()?));}
+        Ok(Rc::clone(slot.as_ref().expect("renderer initialized")))
+    }
     pub fn close(&self) { let old = self.handles.take(); drop(old); }
     pub fn last_origin(&self)->Option<(HWND,RECT)> {
         let slot=self.handles.borrow();
@@ -330,11 +324,7 @@ impl Popup {
         let (x,y)=position(motion.anchor,work,max_width,height);
         if !reuse {
             self.close();
-            let renderer={
-                let mut slot=self.renderer.borrow_mut();
-                if slot.is_none(){*slot=Some(Rc::new(surface::Renderer::new()?));}
-                Rc::clone(slot.as_ref().expect("renderer initialized"))
-            };
+            let renderer=self.renderer()?;
             let hwnd=unsafe { CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_LAYERED|WS_EX_TRANSPARENT,w!("STATIC"),w!(""),
                 WS_POPUP|WS_DISABLED,x,y,width,height,Some(owner),None,None,None)? };
             let window=CandidateWindow {owner,hwnd,paint:Rc::default(),renderer};

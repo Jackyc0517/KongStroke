@@ -1,6 +1,8 @@
 use crate::{ModuleLease, candidate_ui::{CandidateUi, Snapshot}, draft::Draft, popup::Popup, state::{Key, State, interpret}};
-use crate::input_mode::{self, Options, Punctuation, Shift, Tap};
+use crate::input_mode::{self, Options, Punctuation, Shift, Shortcut, Tap};
 use crate::{learning::Learner,mode_button};
+use crate::popup::mode_hint::ModeHint;
+use crate::{preferences::read_mode_shortcut, search_shortcut::{self, SearchShortcut}, shortcut_policy, shortcut_wire::SHARED_MODE};
 use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, ptr::null_mut, rc::Rc};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_NOINTERFACE, E_POINTER, E_UNEXPECTED, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -25,9 +27,11 @@ impl UiMode {
 
 struct Active {
     tid: u32,
+    manager: ITfThreadMgr,
     sinks: Option<Sinks>,
     ui_mode: UiMode,
     ui: ITfUIElementMgr,
+    search_shortcut: Option<SearchShortcut>,
 }
 
 struct Sinks {
@@ -36,6 +40,12 @@ struct Sinks {
     focus_cookie: u32,
     functions: Option<ITfSourceSingle>,
     mode_button: Option<mode_button::Registration>,
+}
+
+pub(crate) struct ModeOrigin<'a> {
+    pub manager: &'a ITfThreadMgr,
+    pub tid: u32,
+    pub expected_context: Option<&'a ITfContext>,
 }
 
 #[implement(ITfTextInputProcessor, ITfTextInputProcessorEx, ITfKeyEventSink, ITfThreadMgrEventSink, ITfFunctionProvider)]
@@ -51,6 +61,7 @@ pub(crate) struct Input {
     state: RefCell<State>,
     draft: Draft,
     pub(crate) popup: Popup,
+    mode_hint: ModeHint,
     candidates: CandidateUi,
     english: Cell<bool>,
     tap: RefCell<Tap>,
@@ -59,6 +70,8 @@ pub(crate) struct Input {
     pub(crate) mode_updates: mode_button::Updates,
     #[cfg(test)]
     options: Cell<Option<Options>>,
+    #[cfg(test)]
+    registry_shortcut: Cell<Option<std::result::Result<u32, i32>>>,
 }
 
 impl TextService {
@@ -75,28 +88,61 @@ impl TextService {
     #[cfg(test)]
     pub(crate) fn attach_private_test_store(manager: &ITfThreadMgr, tid: u32, flags: u32) -> Result<Self> {
         let mut tip = Self::new();
-        *tip.active.get_mut() = Some(Active { tid, sinks: None, ui_mode: UiMode::from_flags(flags), ui: manager.cast()? });
+        *tip.active.get_mut() = Some(Active { tid, manager: manager.clone(), sinks: None, ui_mode: UiMode::from_flags(flags), ui: manager.cast()?, search_shortcut: None });
         Ok(tip)
     }
     #[cfg(test)]
     pub(crate) fn set_test_input_options(&self,flipped:bool,shortcut:u32) {
-        self.input.options.set(Some(Options{flipped,shortcut:input_mode::Shortcut::saved(shortcut)}));
+        self.input.options.set(Some(Options { flipped }));
+        self.input.registry_shortcut.set(Some(Ok(shortcut)));
+    }
+    #[cfg(test)]
+    pub(crate) fn set_test_shortcut_source(&self, manager: &ITfThreadMgr, id: GUID, search: bool, registry: std::result::Result<u32, i32>) {
+        self.input.options.set(Some(Options { flipped: false }));
+        self.input.registry_shortcut.set(Some(registry));
+        let mut active = self.active.borrow_mut();
+        let active = active.as_mut().expect("attached private TSF store");
+        active.search_shortcut = SearchShortcut::attach(manager, id, search, active.ui_mode == UiMode::Disabled);
+    }
+    #[cfg(test)]
+    pub(crate) fn private_test_input(&self) -> Rc<Input> { self.input.clone() }
+    #[cfg(test)]
+    pub(crate) fn private_test_has_shortcut_source(&self) -> bool {
+        self.active.borrow().as_ref().is_some_and(|active| active.search_shortcut.is_some())
     }
 }
 
 impl Input {
+    #[cfg(test)]
+    pub(crate) fn set_test_shortcut(&self,shortcut:u32) { self.registry_shortcut.set(Some(Ok(shortcut))); }
+
     fn options(&self)->Options {
         #[cfg(test)]
         if let Some(options)=self.options.get(){return options;}
         Options::configured()
     }
     pub(crate) fn english(&self)->bool {self.english.get()}
-    pub(crate) fn switch_mode(&self) {
+    pub(crate) fn switch_mode(&self, origin: Option<ModeOrigin<'_>>) {
+        let generation=self.mode_hint.close();
         self.reset(false);
         *self.tap.borrow_mut()=Tap::default();
         self.double_quote.set(false);self.single_quote.set(false);
         self.english.set(!self.english());
+        let english=self.english();
         self.mode_updates.mode_changed();
+        if let Some(ModeOrigin {manager,tid,expected_context})=origin {
+            // A language-bar click has no context of its own. Never use a cached
+            // candidate location, shell click coordinates, or a foreground guess.
+            let _=(|| -> Option<()> {
+                let focused=|| unsafe { manager.GetFocus().ok()?.GetTop().ok() };
+                let ctx=focused()?;
+                if expected_context.is_some_and(|expected| *expected!=ctx) { return None; }
+                let anchor=check_context_policy(&ctx,tid,Locate::Caret,false,false)??;
+                let ui=manager.cast::<ITfUIElementMgr>().ok()?;
+                if focused().as_ref()!=Some(&ctx) { return None; }
+                self.mode_hint.show(generation,&self.popup,&ui,anchor,english).ok()
+            })();
+        }
     }
     fn punctuate(&self,ctx:&ITfContext,tid:u32,value:Punctuation)->Result<()> {
         let ch=value.output(self.double_quote.get(),self.single_quote.get());
@@ -134,12 +180,29 @@ impl Input {
 
 impl TextService_Impl {
     fn clear(&self) { self.input.reset(false); *self.input.tap.borrow_mut()=Tap::default(); }
-    fn focus_changed(&self) {self.clear();self.input.double_quote.set(false);self.input.single_quote.set(false);}
+    fn clear_context_ui(&self) { self.input.mode_hint.close(); self.clear(); }
+    fn focus_changed(&self) {self.clear_context_ui();self.input.double_quote.set(false);self.input.single_quote.set(false);}
+
+    fn shortcut(&self) -> Shortcut {
+        let registry = read_mode_shortcut;
+        #[cfg(test)]
+        let registry = || self.input.registry_shortcut.get().unwrap_or_else(registry);
+        Shortcut::saved(shortcut_policy::effective(registry(), || {
+            let source = self.active.borrow().as_ref()?.search_shortcut.clone()?;
+            source.read()
+        }))
+    }
 
     fn shift_released(&self,ctx:Option<&ITfContext>,key:WPARAM,flags:LPARAM) {
         let Some(side)=Shift::of(key.0,flags.0) else{return;};
-        let tap=self.input.tap.borrow_mut().release(side,self.input.options().shortcut);
-        if tap && !shortcut_modifier_down() && ctx.and_then(|c|self.editable_tid(c,false)).is_some(){self.input.switch_mode();}
+        let choice = self.shortcut();
+        let tap=self.input.tap.borrow_mut().release(side,choice);
+        if tap && !shortcut_modifier_down() && let Some(ctx)=ctx && self.editable_tid(ctx,false).is_some(){self.switch_keyboard_mode(ctx);}
+    }
+
+    fn switch_keyboard_mode(&self,ctx:&ITfContext) {
+        let native=self.active.borrow().as_ref().filter(|a|a.ui_mode.native_ui()).map(|a|(a.manager.clone(),a.tid));
+        self.input.switch_mode(native.as_ref().map(|(manager,tid)|ModeOrigin {manager,tid:*tid,expected_context:Some(ctx)}));
     }
 
     fn editable_tid(&self,ctx:&ITfContext,punctuation:bool)->Option<u32> {
@@ -199,8 +262,10 @@ impl TextService_Impl {
                 Err(_) => None, // Do not break ordinary desktop typing on hosts without the search contract.
             }
         } else { None };
-        let mode_button=ui_mode.native_ui().then(||mode_button::Registration::add(manager,&self.input).ok()).flatten();
-        *self.active.borrow_mut() = Some(Active { tid, sinks: Some(Sinks { keys, source, focus_cookie, functions, mode_button }), ui_mode, ui });
+        let mode_button=ui_mode.native_ui().then(||mode_button::Registration::add(manager,tid,&self.input).ok()).flatten();
+        let secure = ui_mode == UiMode::Disabled;
+        let search_shortcut = SearchShortcut::attach(manager, SHARED_MODE, !secure && search_shortcut::is_search_host(), secure);
+        *self.active.borrow_mut() = Some(Active { tid, manager: manager.clone(), sinks: Some(Sinks { keys, source, focus_cookie, functions, mode_button }), ui_mode, ui, search_shortcut });
         Ok(())
     }
 }
@@ -221,11 +286,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     }
 
     fn Deactivate(&self) -> Result<()> {
-        let active = self.active.borrow_mut().take();
-        self.clear();
+        let mut active = self.active.borrow_mut().take();
+        if let Some(sinks)=active.as_mut().and_then(|active|active.sinks.as_mut()) { drop(sinks.mode_button.take()); }
+        self.clear_context_ui();
         if let Some(active) = active {
             if let Some(sinks) = active.sinks {
-                drop(sinks.mode_button);
                 self.input.mode_updates.disconnect();
                 let keys = unsafe { sinks.keys.UnadviseKeyEventSink(active.tid) };
                 let focus = unsafe { sinks.source.UnadviseSink(sinks.focus_cookie) };
@@ -256,10 +321,10 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
 
 impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     fn OnInitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> { Ok(()) }
-    fn OnUninitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> { self.clear(); Ok(()) }
+    fn OnUninitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> { self.clear_context_ui(); Ok(()) }
     fn OnSetFocus(&self, _: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> { self.focus_changed(); Ok(()) }
-    fn OnPushContext(&self, _: Ref<ITfContext>) -> Result<()> { self.clear(); Ok(()) }
-    fn OnPopContext(&self, _: Ref<ITfContext>) -> Result<()> { self.clear(); Ok(()) }
+    fn OnPushContext(&self, _: Ref<ITfContext>) -> Result<()> { self.clear_context_ui(); Ok(()) }
+    fn OnPopContext(&self, _: Ref<ITfContext>) -> Result<()> { self.clear_context_ui(); Ok(()) }
 }
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
@@ -268,7 +333,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let side=Shift::of(key.0,flags.0);
         self.input.tap.borrow_mut().down(side,!shortcut_modifier_down(),input_mode::repeat(flags.0));
         if side.is_some(){return Ok(false.into());}
-        if input_mode::alt_grave(key.0,self.input.options().shortcut) {
+        if key.0 == 0xc0 && input_mode::alt_grave(key.0,self.shortcut()) {
             return Ok(ctx.as_ref().and_then(|c|self.editable_tid(c,false)).is_some().into());
         }
         // Unrelated keys get a chance to cancel the draft before returning to the app.
@@ -284,8 +349,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let side=Shift::of(wparam.0,flags.0);
         self.input.tap.borrow_mut().down(side,!shortcut_modifier_down(),input_mode::repeat(flags.0));
         if side.is_some(){return Ok(false.into());}
-        if input_mode::alt_grave(wparam.0,self.input.options().shortcut) && self.editable_tid(ctx,false).is_some() {
-            if !input_mode::repeat(flags.0){self.input.switch_mode();}
+        if wparam.0 == 0xc0 && input_mode::alt_grave(wparam.0,self.shortcut()) && self.editable_tid(ctx,false).is_some() {
+            if !input_mode::repeat(flags.0){self.switch_keyboard_mode(ctx);}
             return Ok(true.into());
         }
         if let Some((tid,kind))=self.punctuation_key(ctx,wparam.0){return Ok(self.input.punctuate(ctx,tid,kind).is_ok().into());}
@@ -421,15 +486,20 @@ fn read_scope_value(prop: &ITfReadOnlyProperty, ec: u32, range: &ITfRange) -> Re
     unsafe { prop.GetValue(ec, range) }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Locate { None, Candidate, Caret }
+
 #[implement(ITfEditSession)]
-struct CheckContext { _lease: ModuleLease, ctx: ITfContext, locate: bool, punctuation:bool, learning:bool, result: Rc<Cell<Option<(HWND, RECT)>>> }
+struct CheckContext { _lease: ModuleLease, ctx: ITfContext, locate: Locate, punctuation:bool, learning:bool, result: Rc<Cell<Option<(HWND, RECT)>>> }
 
 impl ITfEditSession_Impl for CheckContext_Impl {
     fn DoEditSession(&self, ec: u32) -> Result<()> {
         if !scope_policy(&self.ctx,ec,self.punctuation,self.learning)? { return Err(E_ACCESSDENIED.into()); }
-        if !self.locate { return Ok(()); }
+        if self.locate==Locate::None { return Ok(()); }
         let Some(range) = selection_range(&self.ctx, ec)? else { return Ok(()); };
-        unsafe { range.Collapse(ec, TF_ANCHOR_START)?; }
+        if self.locate==Locate::Caret {
+            if !unsafe { range.IsEmpty(ec)? }.as_bool() { return Ok(()); }
+        } else { unsafe { range.Collapse(ec, TF_ANCHOR_START)?; } }
         let view = unsafe { self.ctx.GetActiveView()? };
         let mut rect = RECT::default();
         let mut clipped = BOOL(0);
@@ -449,14 +519,14 @@ fn check_context(ctx: &ITfContext, tid: u32, locate: bool) -> Option<Option<(HWN
 }
 
 fn check_context_kind(ctx: &ITfContext, tid: u32, locate: bool, punctuation:bool) -> Option<Option<(HWND, RECT)>> {
-    check_context_policy(ctx,tid,locate,punctuation,false)
+    check_context_policy(ctx,tid,if locate {Locate::Candidate} else {Locate::None},punctuation,false)
 }
 
 pub(crate) fn learning_allowed(ctx:&ITfContext,tid:u32)->bool {
-    check_context_policy(ctx,tid,false,false,true).is_some()
+    check_context_policy(ctx,tid,Locate::None,false,true).is_some()
 }
 
-fn check_context_policy(ctx:&ITfContext,tid:u32,locate:bool,punctuation:bool,learning:bool)->Option<Option<(HWND,RECT)>>{
+fn check_context_policy(ctx:&ITfContext,tid:u32,locate:Locate,punctuation:bool,learning:bool)->Option<Option<(HWND,RECT)>>{
     if !keyboard_enabled(ctx).unwrap_or(false) { return None; }
     let result = Rc::new(Cell::new(None));
     let session: ITfEditSession = CheckContext { _lease: ModuleLease::new(), ctx: ctx.clone(), locate, punctuation,learning,result: result.clone() }.into();

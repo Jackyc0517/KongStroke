@@ -13,8 +13,12 @@ mod learning;
 mod mode_button;
 mod notepad;
 mod popup;
+mod preferences;
 mod search;
+mod search_shortcut;
 mod service;
+mod shortcut_policy;
+mod shortcut_wire;
 mod state;
 #[cfg(test)]
 mod test_host;

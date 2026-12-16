@@ -156,7 +156,7 @@ fn run_in_doc(scope: InputScope, readonly: bool, f: impl FnOnce(&ITfContext, u32
     run_in_thread(scope, readonly, 0, |_, ctx, tid, text| { f(ctx, tid, text); Ok(()) })
 }
 
-fn run_in_thread(scope: InputScope, readonly: bool, flags: u32, f: impl FnOnce(&ITfThreadMgr, &ITfContext, u32, &Rc<RefCell<Vec<u16>>>) -> Result<()>) -> Result<()> {
+pub(crate) fn run_in_thread(scope: InputScope, readonly: bool, flags: u32, f: impl FnOnce(&ITfThreadMgr, &ITfContext, u32, &Rc<RefCell<Vec<u16>>>) -> Result<()>) -> Result<()> {
     run_in_window(scope, readonly, flags, HWND(null_mut()), f)
 }
 
@@ -297,6 +297,108 @@ fn actual_right_shift_release_switches_without_a_test_keyup() -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn search_shift_reads_only_eligible_denied_preferences_and_keeps_edit_checks() -> Result<()> {
+    use crate::service::TextService;
+    use windows::Win32::{Foundation::{LPARAM, WPARAM}, System::Variant::{VARIANT, VT_I4}};
+    use windows::core::GUID;
+
+    // A private slot: never publish to the production shortcut compartment.
+    const ID: GUID = GUID::from_u128(0xf0963c11_7a13_4117_bea1_da93b3ed6f38);
+    const FLAGS: u32 = TF_TMF_UIELEMENTENABLEDONLY;
+    struct Clear(ITfCompartmentMgr, u32);
+    impl Drop for Clear {
+        fn drop(&mut self) { let _ = unsafe { self.0.ClearCompartment(self.1, &ID) }; }
+    }
+    fn publish(compartment: &ITfCompartment, tid: u32, raw: i32) -> Result<()> {
+        let mut value = VARIANT::default();
+        let data = unsafe { &mut *value.Anonymous.Anonymous };
+        data.vt = VT_I4;
+        data.Anonymous.lVal = raw;
+        unsafe { compartment.SetValue(tid, &value) }
+    }
+    fn tap(keys: &ITfKeyEventSink, ctx: &ITfContext, chord: bool) -> Result<()> {
+        let shift = WPARAM(0x10);
+        let down = LPARAM(0x002a_0001);
+        let up = LPARAM(0xc02a_0001u32 as i32 as isize);
+        unsafe {
+            assert!(!keys.OnTestKeyDown(ctx, shift, down)?.as_bool());
+            if chord {
+                assert!(!keys.OnTestKeyDown(ctx, WPARAM(b'A' as usize), LPARAM(1))?.as_bool());
+            }
+            assert!(!keys.OnTestKeyUp(ctx, shift, up)?.as_bool());
+            assert!(!keys.OnKeyUp(ctx, shift, up)?.as_bool());
+        }
+        Ok(())
+    }
+
+    run_in_thread(IS_SEARCH, false, TF_TMAE_UIELEMENTENABLEDONLY, |manager, ctx, tid, text| {
+        let compartments = unsafe { manager.GetGlobalCompartment()? };
+        let compartment = unsafe { compartments.GetCompartment(&ID)? };
+        let _clear = Clear(compartments, tid);
+        let publish = |raw| publish(&compartment, tid, raw);
+        let service = TextService::attach_private_test_store(manager, tid, FLAGS)?;
+        service.set_test_shortcut_source(manager, ID, true, Err(5));
+        let tip: ITfTextInputProcessor = service.into();
+        let keys: ITfKeyEventSink = tip.cast()?;
+        let send = |key| unsafe { keys.OnKeyDown(ctx, WPARAM(key), LPARAM(1)) };
+        let chinese = || unsafe { keys.OnTestKeyDown(ctx, WPARAM(b'I' as usize), LPARAM(1)) };
+        publish(0x4b53_0021)?;
+        tap(&keys, ctx, false)?;
+        assert!(!send(b'I' as usize)?.as_bool(), "denied SearchHost must switch to English");
+        tap(&keys, ctx, false)?;
+        assert!(chinese()?.as_bool(), "second tap must restore Chinese exactly once");
+        for raw in [0x4b53_0020, 0x4b53_0022, 1, 0x4b53_0024] {
+            publish(raw)?;
+            tap(&keys, ctx, false)?;
+            assert!(chinese()?.as_bool(), "Off, wrong side and invalid values must not switch");
+        }
+        publish(0x4b53_0021)?;
+        tap(&keys, ctx, true)?;
+        assert!(chinese()?.as_bool(), "Shift+A must not switch");
+        for key in b"IKUI " { assert!(send(*key as usize)?.as_bool()); }
+        assert_eq!(String::from_utf16_lossy(&text.borrow()), "中");
+        unsafe { tip.Deactivate()?; }
+
+        for (host, registry) in [(false, Err(5)), (true, Err(2)), (true, Err(13)), (true, Ok(0))] {
+            let service = TextService::attach_private_test_store(manager, tid, FLAGS)?;
+            service.set_test_shortcut_source(manager, ID, host, registry);
+            let tip: ITfTextInputProcessor = service.into();
+            let keys: ITfKeyEventSink = tip.cast()?;
+            tap(&keys, ctx, false)?;
+            assert!(unsafe { keys.OnTestKeyDown(ctx, WPARAM(b'I' as usize), LPARAM(1))? }.as_bool());
+            unsafe { tip.Deactivate()?; }
+        }
+
+        let service = TextService::attach_private_test_store(manager, tid, FLAGS | TF_TMF_SECUREMODE)?;
+        service.set_test_shortcut_source(manager, ID, true, Err(5));
+        assert!(!service.private_test_has_shortcut_source(), "secure mode must not attach the compartment");
+        let tip: ITfTextInputProcessor = service.into();
+        unsafe { tip.Deactivate()?; }
+        Ok(())
+    })?;
+
+    for (scope, readonly) in [(IS_PASSWORD, false), (IS_PRIVATE, false), (IS_SEARCH, true)] {
+        run_in_thread(scope, readonly, TF_TMAE_UIELEMENTENABLEDONLY, |manager, ctx, tid, _| {
+            let compartments = unsafe { manager.GetGlobalCompartment()? };
+            let compartment = unsafe { compartments.GetCompartment(&ID)? };
+            let _clear = Clear(compartments, tid);
+            publish(&compartment, tid, 0x4b53_0021)?;
+            let service = TextService::attach_private_test_store(manager, tid, FLAGS)?;
+            service.set_test_shortcut_source(manager, ID, true, Err(5));
+            assert!(service.private_test_has_shortcut_source());
+            let input = service.private_test_input();
+            let tip: ITfTextInputProcessor = service.into();
+            let keys: ITfKeyEventSink = tip.cast()?;
+            tap(&keys, ctx, false)?;
+            assert!(!input.english(), "protected context must not change mode");
+            unsafe { tip.Deactivate()?; }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -457,6 +559,131 @@ fn immersive_search_draws_a_candidate_only_when_the_host_allows_it() -> Result<(
         let destroyed=DestroyWindow(owner);
         result.and(destroyed)
     }
+}
+
+// Run on an interactive Windows desktop: the hint must not appear over an
+// unrelated foreground window, even when a TSF context can supply geometry.
+#[test]
+#[ignore = "requires an interactive foreground Windows desktop"]
+fn mode_hint_follows_real_shift_and_honors_host_veto() -> Result<()> {
+    use windows::Win32::{Foundation::{LPARAM, WPARAM}, UI::{Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState, VK_MENU}, WindowsAndMessaging::*}};
+    use windows::core::w;
+    unsafe {
+        let owner = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("KongStroke mode hint fixture"),
+            WS_POPUP | WS_VISIBLE, 200, 180, 420, 210, None, None, None, None)?;
+        let result = (|| -> Result<()> {
+            let _ = SetForegroundWindow(owner);
+            assert_eq!(GetForegroundWindow(), owner, "run on an unlocked interactive desktop");
+            for (scope, readonly, flags, veto, visible) in [
+                (IS_DEFAULT, false, 0, false, true),
+                (IS_SEARCH, false, TF_TMF_IMMERSIVEMODE, false, true),
+                (IS_SEARCH, false, TF_TMF_IMMERSIVEMODE, true, false),
+                (IS_SEARCH, false, TF_TMF_UIELEMENTENABLEDONLY, false, false),
+                (IS_PASSWORD, false, 0, false, false),
+                (IS_PRIVATE, false, 0, false, false),
+                (IS_DEFAULT, true, 0, false, false),
+            ] {
+                run_in_window(scope, readonly, 0, owner, |manager, ctx, tid, text| {
+                    manager.SetFocus(&ctx.GetDocumentMgr()?)?;
+                    let ui: ITfUIElementMgr = manager.cast()?;
+                    let source: ITfSource = manager.cast()?;
+                    let events = Rc::<CandidateEvents>::default();
+                    let cookie = if veto {
+                        let sink: ITfUIElementSink = CandidateSink { manager: ui, events: events.clone() }.into();
+                        Some(source.AdviseSink(&ITfUIElementSink::IID, &sink)?)
+                    } else { None };
+                    let tip = crate::service::TextService::attach_private_test_store(manager, tid, flags)?;
+                    tip.set_test_input_options(false, 1);
+                    let input = tip.private_test_input();
+                    let tip: ITfTextInputProcessor = tip.into();
+                    let keys: ITfKeyEventSink = tip.cast()?;
+                    let shift = WPARAM(0x10);
+                    let left = LPARAM(0x2a << 16);
+                    let hwnd = || {
+                        let mut next = GetTopWindow(None).ok();
+                        while let Some(h) = next {
+                            if GetWindow(h, GW_OWNER).ok() == Some(owner) && IsWindowVisible(h).as_bool() { return Some(h); }
+                            next = GetWindow(h, GW_HWNDNEXT).ok();
+                        }
+                        None
+                    };
+                    assert!(!keys.OnTestKeyDown(ctx, shift, left)?.as_bool());
+                    assert!(!keys.OnTestKeyUp(ctx, shift, left)?.as_bool());
+                    let first = hwnd();
+                    assert_eq!(first.is_some(), visible, "scope={scope:?}, flags={flags:#x}, veto={veto}");
+                    assert!(!keys.OnKeyUp(ctx, shift, left)?.as_bool());
+                    assert_eq!(hwnd(), first, "duplicate Shift callback must not replace the hint");
+                    assert_eq!(input.english(), !readonly && !matches!(scope, IS_PASSWORD | IS_PRIVATE));
+                    if let Some(h) = first {
+                        let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+                        assert_eq!(style & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0, (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0);
+                        assert_eq!(GetForegroundWindow(), owner);
+                        keys.OnSetFocus(false)?;
+                        assert_eq!(hwnd(), None);
+                        // Click the real language-bar item callback, with no click
+                        // point to reuse. It must use the freshly focused TSF caret.
+                        crate::mode_button::click_for_test(manager,tid,&input)?;
+                        assert!(!input.english());
+                        assert!(hwnd().is_some());
+                        let start=std::time::Instant::now();
+                        while hwnd().is_some() && start.elapsed().as_millis()<1_500 {
+                            let mut msg=MSG::default();
+                            while PeekMessageW(&mut msg,None,WM_TIMER,WM_TIMER,PM_REMOVE).as_bool() {
+                                DispatchMessageW(&msg);
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        assert_eq!(hwnd(),None,"badge window must self-dismiss");
+                        assert!(start.elapsed().as_millis()>=500);
+                        input.set_test_shortcut(3);
+                        let mut old=[0;256];
+                        GetKeyboardState(&mut old)?;
+                        let mut alt=[0;256];
+                        alt[usize::from(VK_MENU.0)]=0x80;
+                        SetKeyboardState(&alt)?;
+                        let chord=(|| -> Result<_> {
+                            let grave=WPARAM(0xc0);
+                            let first=keys.OnKeyDown(ctx,grave,LPARAM(1<<29))?;
+                            let shown=hwnd();
+                            let repeat=keys.OnKeyDown(ctx,grave,LPARAM((1<<29)|(1<<30)))?;
+                            Ok((first,shown,repeat))
+                        })();
+                        SetKeyboardState(&old)?;
+                        let (first,shown,repeat)=chord?;
+                        assert!(first.as_bool() && repeat.as_bool() && input.english());
+                        assert!(shown.is_some());
+                        assert_eq!(shown,hwnd(),"autorepeat must not replace the hint");
+                    }
+                    assert!(text.borrow().is_empty());
+                    tip.Deactivate()?;
+                    assert_eq!(hwnd(),None);
+                    if let Some(cookie) = cookie {
+                        assert_eq!((events.opened.get(), events.closed.get()), (1, 1));
+                        source.UnadviseSink(cookie)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })();
+        result.and(DestroyWindow(owner))
+    }
+}
+
+#[test]
+fn mode_button_switch_without_layout_does_not_publish_a_hint() -> Result<()> {
+    run_in_thread(IS_DEFAULT,false,0,|manager,ctx,tid,text| unsafe {
+        manager.SetFocus(&ctx.GetDocumentMgr()?)?;
+        let input=Rc::new(crate::service::Input::default());
+        crate::mode_button::click_for_test(manager,tid,&input)?;
+        assert!(input.english());
+        let mut elements=[None];
+        let mut fetched=0;
+        manager.cast::<ITfUIElementMgr>()?.EnumUIElements()?.Next(&mut elements,&mut fetched)?;
+        assert_eq!(fetched,0);
+        assert!(text.borrow().is_empty());
+        Ok(())
+    })
 }
 
 #[test]

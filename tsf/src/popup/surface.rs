@@ -43,6 +43,35 @@ fn dimmed(fg:COLORREF,bg:COLORREF)->COLORREF {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    #[test]
+    fn mode_hint_renders_distinct_centered_glyphs_on_themed_rounded_tiles() -> Result<()> {
+        let renderer=Renderer::new()?;
+        let pixels=|english,palette| -> Result<Vec<u32>> {
+            let image=renderer.render_mode_hint(english,32,palette)?;
+            let mut dib=DIBSECTION::default();
+            unsafe {
+                let queried=GetObjectW(image.into(),std::mem::size_of::<DIBSECTION>() as i32,
+                    Some((&mut dib as *mut DIBSECTION).cast()));
+                let sample=if queried==std::mem::size_of::<DIBSECTION>() as i32 && !dib.dsBm.bmBits.is_null() {
+                    Some(std::slice::from_raw_parts(dib.dsBm.bmBits.cast::<u32>(),32*32).to_vec())
+                } else {None};
+                let _=DeleteObject(image.into());
+                sample.ok_or_else(||E_FAIL.into())
+            }
+        };
+        let bg=|p:Palette| 0xff00_0000 | (p.bg.0&0xff)<<16 | p.bg.0&0xff00 | (p.bg.0>>16)&0xff;
+        for palette in [super::super::LIGHT,super::super::DARK] {
+            let zh=pixels(false,palette)?;
+            let en=pixels(true,palette)?;
+            for tile in [&zh,&en] {
+                assert_eq!(tile[0]>>24,0);
+                assert_eq!(tile[16*32+4],bg(palette));
+                assert!((8..24).any(|y|(8..24).any(|x|tile[y*32+x]!=bg(palette))));
+            }
+            assert_ne!(zh,en);
+        }
+        Ok(())
+    }
 
     #[test]
     fn glass_lab_transmits_more_without_dimming_the_selected_cell() -> Result<()> {
@@ -109,6 +138,26 @@ mod tests {
     }
 }
 
+fn render_bitmap(w:i32,h:i32,paint:impl FnOnce(HDC)->Result<()>)->Result<HBITMAP> {
+    // BGRA and geometry stay at actual device pixels.
+    if w<1 || h<1 { return Err(E_FAIL.into()); }
+    let mut data=std::ptr::null_mut();
+    let info=BITMAPINFO {bmiHeader:BITMAPINFOHEADER {
+        biSize:std::mem::size_of::<BITMAPINFOHEADER>() as u32,biWidth:w,biHeight:-h,
+        biPlanes:1,biBitCount:32,biCompression:BI_RGB.0,..Default::default()
+    },..Default::default()};
+    unsafe {
+        let bmp=CreateDIBSection(None,&info,DIB_RGB_COLORS,&mut data,None,0)?;
+        let dc=CreateCompatibleDC(None);
+        if dc.is_invalid(){let _=DeleteObject(bmp.into());return Err(E_FAIL.into());}
+        let old=SelectObject(dc,bmp.into());
+        let result=if old.is_invalid(){Err(E_FAIL.into())} else {paint(dc)};
+        SelectObject(dc,old); let _=DeleteDC(dc);
+        if let Err(e)=result {let _=DeleteObject(bmp.into());return Err(e);}
+        Ok(bmp)
+    }
+}
+
 impl Renderer {
     #[cfg(test)]
     pub(super) fn render_lab(&self,value:&Preview,w:i32,h:i32,dpi:i32,p:Palette,demo:usize)->Result<HBITMAP> {
@@ -159,23 +208,34 @@ impl Renderer {
     }
 
     fn render_inner(&self, preview:&Preview,w:i32,h:i32,dpi:i32,p:Palette,options:Options,glass:Option<(f32,GlassEdge)>)->Result<HBITMAP> {
-        // BGRA and geometry stay at actual device pixels: there is no stretching of the glyph bitmap.
-        if w<1 || h<1 { return Err(E_FAIL.into()); }
-        let mut data=std::ptr::null_mut();
-        let info=BITMAPINFO {bmiHeader:BITMAPINFOHEADER {
-            biSize:std::mem::size_of::<BITMAPINFOHEADER>() as u32,biWidth:w,biHeight:-h,
-            biPlanes:1,biBitCount:32,biCompression:BI_RGB.0,..Default::default()
-        },..Default::default()};
-        unsafe {
-            let bmp=CreateDIBSection(None,&info,DIB_RGB_COLORS,&mut data,None,0)?;
-            let dc=CreateCompatibleDC(None);
-            if dc.is_invalid(){let _=DeleteObject(bmp.into());return Err(E_FAIL.into());}
-            let old=SelectObject(dc,bmp.into());
-            let result=if old.is_invalid(){Err(E_FAIL.into())} else {self.paint(dc,preview,w,h,dpi,p,options,glass)};
-            SelectObject(dc,old); let _=DeleteDC(dc);
-            if let Err(e)=result {let _=DeleteObject(bmp.into());return Err(e);}
-            Ok(bmp)
-        }
+        render_bitmap(w,h,|dc|self.paint(dc,preview,w,h,dpi,p,options,glass))
+    }
+
+    pub(super) fn render_mode_hint(&self, english:bool, size:i32, p:Palette)->Result<HBITMAP> {
+        let extent=size as f32;
+        let radius=extent/4.;
+        let format=self.candidate_format(extent/2.)?;
+        let glyph=if english {'A' as u16} else {'中' as u16};
+        render_bitmap(size,size,|dc| unsafe {
+            let target=&self.target;
+            target.BindDC(dc,&RECT {left:0,top:0,right:size,bottom:size})?;
+            let brush=target.CreateSolidColorBrush(&color(p.line),None)?;
+            target.BeginDraw();
+            target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            target.Clear(None);
+            target.FillRoundedRectangle(&D2D1_ROUNDED_RECT {
+                rect:rect(0.,0.,extent,extent),radiusX:radius,radiusY:radius
+            },&brush);
+            brush.SetColor(&color(p.bg));
+            target.FillRoundedRectangle(&D2D1_ROUNDED_RECT {
+                rect:rect(1.,1.,extent-1.,extent-1.),radiusX:radius-1.,radiusY:radius-1.
+            },&brush);
+            brush.SetColor(&color(p.ink));
+            target.DrawText(&[glyph],&format,&rect(0.,0.,extent,extent),&brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,DWRITE_MEASURING_MODE_NATURAL);
+            target.EndDraw(None,None)
+        })
     }
     fn paint(&self,dc:HDC,value:&Preview,w:i32,h:i32,dpi:i32,p:Palette,options:Options,glass:Option<(f32,GlassEdge)>)->Result<()> {
         let scale=|x:f32| (x*dpi as f32/96.).round();

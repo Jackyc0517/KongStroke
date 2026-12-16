@@ -1,5 +1,5 @@
 //! The Windows language-bar input-mode button; no hooks or tray process.
-use crate::{ModuleLease, service::Input};
+use crate::{ModuleLease, service::{Input,ModeOrigin}};
 use std::{cell::{Cell,RefCell},rc::{Rc,Weak}};
 use windows::{Win32::{Foundation::{E_INVALIDARG,E_NOINTERFACE,E_NOTIMPL,E_POINTER,POINT,RECT},UI::{TextServices::*,WindowsAndMessaging::{CreateIconFromResourceEx,GetSystemMetrics,HICON,IMAGE_FLAGS,SM_CXSMICON}}},core::{BOOL,BSTR,GUID,IUnknown,Interface,Ref,Result,implement}};
 
@@ -38,22 +38,31 @@ impl Updates {
     pub fn disconnect(&self){drop(self.sink.take());}
 }
 
-pub(crate) struct Registration {manager:ITfLangBarItemMgr,item:ITfLangBarItem}
+struct ClickContext { manager: ITfThreadMgr, tid: u32, active: Cell<bool> }
+pub(crate) struct Registration {manager:ITfLangBarItemMgr,item:ITfLangBarItem,context:Rc<ClickContext>}
 impl Registration {
-    pub fn add(manager:&ITfThreadMgr,input:&Rc<Input>)->Result<Self>{
-        let manager=manager.cast::<ITfLangBarItemMgr>()?;
-        let item=button(input).cast::<ITfLangBarItem>()?;
+    pub fn add(thread:&ITfThreadMgr,tid:u32,input:&Rc<Input>)->Result<Self>{
+        let manager=thread.cast::<ITfLangBarItemMgr>()?;
+        let context=Rc::new(ClickContext {manager:thread.clone(),tid,active:Cell::new(true)});
+        let item=button(input,Rc::downgrade(&context)).cast::<ITfLangBarItem>()?;
         unsafe{manager.AddItem(&item)?;}
-        Ok(Self {manager,item})
+        Ok(Self {manager,item,context})
     }
 }
-impl Drop for Registration {fn drop(&mut self){unsafe{let _=self.manager.RemoveItem(&self.item);}}}
-fn button(input:&Rc<Input>)->ITfLangBarItemButton {
-    Button {_lease:ModuleLease::new(),input:Rc::downgrade(input),hidden:Cell::default()}.into()
+impl Drop for Registration {fn drop(&mut self){self.context.active.set(false);unsafe{let _=self.manager.RemoveItem(&self.item);}}}
+fn button(input:&Rc<Input>,context:Weak<ClickContext>)->ITfLangBarItemButton {
+    Button {_lease:ModuleLease::new(),input:Rc::downgrade(input),context,hidden:Cell::default()}.into()
+}
+
+#[cfg(test)]
+pub(crate) fn click_for_test(manager:&ITfThreadMgr,tid:u32,input:&Rc<Input>)->Result<()> {
+    let context=Rc::new(ClickContext {manager:manager.clone(),tid,active:Cell::new(true)});
+    let item=button(input,Rc::downgrade(&context));
+    unsafe {item.OnClick(TF_LBI_CLK_LEFT,POINT::default(),std::ptr::null())}
 }
 
 #[implement(ITfLangBarItemButton,ITfSource)]
-struct Button {_lease:ModuleLease,input:Weak<Input>,hidden:Cell<bool>}
+struct Button {_lease:ModuleLease,input:Weak<Input>,context:Weak<ClickContext>,hidden:Cell<bool>}
 impl Button_Impl {
     fn english(&self)->bool {self.input.upgrade().is_some_and(|i|i.english())}
 }
@@ -72,7 +81,10 @@ impl ITfLangBarItem_Impl for Button_Impl {
 }
 impl ITfLangBarItemButton_Impl for Button_Impl {
     fn OnClick(&self,click:TfLBIClick,_:&POINT,_:*const RECT)->Result<()> {
-        if click==TF_LBI_CLK_LEFT {if let Some(input)=self.input.upgrade(){input.switch_mode();}}
+        if click==TF_LBI_CLK_LEFT && let Some(input)=self.input.upgrade()
+            && let Some(context)=self.context.upgrade().filter(|c|c.active.get()) {
+            input.switch_mode(Some(ModeOrigin{manager:&context.manager,tid:context.tid,expected_context:None}));
+        }
         Ok(())
     }
     fn InitMenu(&self,_:Ref<ITfMenu>)->Result<()>{Err(E_NOTIMPL.into())}
@@ -127,8 +139,10 @@ mod tests {
     }
     #[test]
     fn same_button_switches_between_chinese_and_english_glyphs()->Result<()> {
+        crate::test_host::run_in_thread(IS_DEFAULT,false,0,|manager,_,tid,_| {
         let input=Rc::new(Input::default());
-        let item=button(&input);
+        let context=Rc::new(ClickContext { manager: manager.clone(), tid, active: Cell::new(true) });
+        let item=button(&input,Rc::downgrade(&context));
         unsafe {
             let mut info=TF_LANGBARITEMINFO::default();
             item.GetInfo(&mut info)?;
@@ -142,7 +156,7 @@ mod tests {
             item.OnClick(TF_LBI_CLK_RIGHT,POINT::default(),std::ptr::null())?;
             assert!(!input.english());
             assert_eq!(updates.get(),0);
-            input.switch_mode();
+            input.switch_mode(None);
             assert!(input.english());
             assert_ne!(updates.get() & TF_LBI_ICON,0);
             assert_eq!(item.GetText()?.to_string(),"英");
@@ -155,5 +169,6 @@ mod tests {
             source.UnadviseSink(cookie)?;
         }
         Ok(())
+        })
     }
 }
