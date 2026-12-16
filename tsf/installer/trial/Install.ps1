@@ -9,9 +9,11 @@ if(!$NoPrompt){
     Write-Host 'Install Hong Kong Stroke Trial and its Start menu settings? Existing keyboards and the default input method are preserved.'
     if((Read-Host 'Type YES to install') -cne 'YES'){return}
 }
-if($Wizard -and (Test-Path -LiteralPath $TrialRoot) -and !(Test-Path -LiteralPath $TrialArp) -and !(Test-Path -LiteralPath $TrialCom) -and (Test-TrialRebootPending)){exit 3010}
+# Use the same lock as update and uninstall, including during preflight and rollback.
+$maintenance=Enter-TrialMaintenance
+try {
+if($Wizard -and !(Test-Path -LiteralPath $TrialArp) -and !(Test-Path -LiteralPath $TrialCom) -and (Test-TrialRebootPending)){exit 3010}
 if((Test-Path $TrialRoot) -or (Test-Path $TrialArp) -or (Test-Path $TrialCom) -or (Test-Path "HKCU:\Software\Classes\CLSID\$TrialClsid") -or (Test-Path "HKLM:\Software\Microsoft\CTF\TIP\$TrialClsid") -or (Test-Path "HKCU:\Software\Microsoft\CTF\TIP\$TrialClsid") -or (Test-Path $TrialPrefs)){throw 'Trial or its exact paths already exist. Uninstall the prior trial before reinstalling.'}
-$launch=@(New-TrialLaunchTransaction)
 foreach($name in $TrialFiles){
     if(!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf)){throw "Package file missing: $name"}
 }
@@ -19,9 +21,12 @@ $before=Get-WinUserLanguageList
 $defaultBefore=Get-InputOverride
 $signature=Get-InputSignature $before
 $addLanguage=-not @($before | Where-Object {$_.LanguageTag -in $TraditionalSlots}).Count
+$launch=@(New-TrialLaunchTransaction)
 $attemptedRegistration=$false
 $attemptedLanguageWrite=$false
 $started=$false
+$prefsCreated=$false
+$arpCreated=$false
 $committed=$false
 $rollbackVerified=$false
 try {
@@ -49,12 +54,14 @@ try {
     }else{$actual=Get-InputSignature $read}
     if($actual -ne $signature -or (Get-InputOverride) -ne $defaultBefore){throw 'Input list or default changed unexpectedly; rolling back.'}
     New-Item -Path $TrialPrefs | Out-Null
+    $prefsCreated=$true
     if($addLanguage){New-ItemProperty -LiteralPath $TrialPrefs -Name 'AddedLanguageTag' -Value $addedSlot.LanguageTag -PropertyType String | Out-Null}
     Set-TrialLaunchLinks $launch
     New-Item -Path $TrialArp | Out-Null
+    $arpCreated=$true
     $uninstall='"{0}" -NoProfile -STA -ExecutionPolicy Bypass -File "{1}"' -f $Ps64,(Join-Path $TrialRoot 'Uninstall.ps1')
     if($Wizard){$uninstall='"'+(Join-Path $TrialRoot 'UninstallHKStroke.exe')+'"'}
-    foreach($entry in @{DisplayName=($TrialDisplay+' (KongStroke)');DisplayVersion='10.5.18';InstallLocation=$TrialRoot;UninstallString=$uninstall}.GetEnumerator()){
+    foreach($entry in @{DisplayName=($TrialDisplay+' (KongStroke)');DisplayVersion='10.5.21';InstallLocation=$TrialRoot;UninstallString=$uninstall}.GetEnumerator()){
         New-ItemProperty -LiteralPath $TrialArp -Name $entry.Key -Value $entry.Value -PropertyType String | Out-Null
     }
     foreach($name in 'NoModify','NoRepair'){New-ItemProperty -LiteralPath $TrialArp -Name $name -Value 1 -PropertyType DWord | Out-Null}
@@ -72,8 +79,8 @@ try {
         try{Undo-TrialLaunchLinks $launch}catch{$launchFailure=$_.Exception.Message}
         if($attemptedLanguageWrite){Set-WinUserLanguageList $before -Force}
         if($attemptedRegistration){Run-TrialSetup 'unregister'}
-        if(Test-Path -LiteralPath $TrialPrefs){Remove-TrialPreferences}
-        if(Test-Path -LiteralPath $TrialArp){Remove-Item -LiteralPath $TrialArp -Recurse -Force}
+        if($prefsCreated -and (Test-Path -LiteralPath $TrialPrefs)){Remove-TrialPreferences}
+        if($arpCreated -and (Test-Path -LiteralPath $TrialArp)){Remove-Item -LiteralPath $TrialArp -Recurse -Force}
         if($started){[void](Remove-TrialFiles)}
         if((Get-InputSignature (Get-WinUserLanguageList)) -ne $signature -or (Get-InputOverride) -ne $defaultBefore){throw 'Original input settings did not verify.'}
         if($launchFailure){throw $launchFailure}
@@ -82,4 +89,7 @@ try {
     throw "Install failed; roll back verified: $why"
 } finally {
     Complete-TrialLaunchLinks $launch -Commit:$committed -RollbackVerified:$rollbackVerified
+}
+} finally {
+    try{$maintenance.ReleaseMutex()}finally{$maintenance.Dispose()}
 }

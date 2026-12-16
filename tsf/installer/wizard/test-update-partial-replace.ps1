@@ -58,7 +58,7 @@ function Test-PartialReplace([string]$failureName,[string]$mode){
         foreach($dir in $TrialRoot,$stage,$links){[void][IO.Directory]::CreateDirectory($dir)}
         $TrialShortcut=Join-Path $links 'Settings.lnk';$TrialStartup=Join-Path $links 'Startup.lnk'
         $TrialSettingsExe=Join-Path $TrialRoot 'KongStrokeSettings.exe';$TrialSettingsCmd=Join-Path $TrialRoot 'Settings.cmd'
-        $oldDll=Join-Path $TrialRoot 'hk_stroke_tsf.dll';$newDll=Join-Path $TrialRoot 'hk_stroke_tsf-10.5.18.dll'
+        $oldDll=Join-Path $TrialRoot 'hk_stroke_tsf.dll';$newDll=Join-Path $TrialRoot 'hk_stroke_tsf-10.5.19.dll'
         $originals=@{};$missing=@($newDll,$TrialStartup)
         [IO.File]::WriteAllText($oldDll,'old DLL');$originals[$oldDll]=(Get-FileHash -LiteralPath $oldDll).Hash
         $legacy=Open-TrialLink $TrialShortcut
@@ -71,11 +71,11 @@ function Test-PartialReplace([string]$failureName,[string]$mode){
             if($name -in 'ProfilePen.ico','KongStrokeSettings.exe'){$missing+=@($file);continue}
             [IO.File]::WriteAllText($file,"old $name");$originals[$file]=(Get-FileHash -LiteralPath $file).Hash
         }
-        $com=[FixtureKey]::new(@{''=$oldDll});$profile=[FixtureKey]::new(@{IconFile=$oldDll;IconIndex=0});$arp=[FixtureKey]::new(@{DisplayVersion='10.5.17'})
+        $com=[FixtureKey]::new(@{''=$oldDll});$profile=[FixtureKey]::new(@{IconFile=$oldDll;IconIndex=0});$arp=[FixtureKey]::new(@{DisplayVersion='10.5.18'})
         $fault=if($failureName -eq 'Settings.lnk'){$TrialShortcut}else{Join-Path $TrialRoot $failureName}
         [FixtureReplace]::Target=$fault;[FixtureReplace]::Mode=$mode;[FixtureReplace]::Incoming=$null;[FixtureReplace]::Backup=$null
         $failure=$null
-        try{Invoke-TrialInPlaceUpdate $TrialRoot $stage '10.5.18' $com $profile $arp -RegisterLaunchLinks}catch{$failure=$_.Exception.Message}
+        try{Invoke-TrialInPlaceUpdate $TrialRoot $stage '10.5.19' $com $profile $arp -RegisterLaunchLinks}catch{$failure=$_.Exception.Message}
         Check ([FixtureReplace]::Backup -and $failure -match 'Injected Win32 1177') 'The injected file replacement must move the original and throw'
         if($mode -in 'unexpected','bad-backup'){
             Check ($failure -match 'Rollback needs attention' -and $failure -notmatch 'rollback verified') 'An unresolved path must not be called a verified rollback'
@@ -95,7 +95,7 @@ function Test-PartialReplace([string]$failureName,[string]$mode){
         }
         foreach($file in $originals.Keys){Check ([IO.File]::Exists($file) -and (Get-FileHash -LiteralPath $file).Hash -ceq $originals[$file]) "Original bytes did not verify: $file"}
         foreach($file in $missing){Check (!(Test-Path -LiteralPath $file)) "Originally absent path remains: $file"}
-        Check ($com.GetValue('') -ceq $oldDll -and $profile.GetValue('IconFile') -ceq $oldDll -and $arp.GetValue('DisplayVersion') -ceq '10.5.17') 'Original registration did not verify'
+        Check ($com.GetValue('') -ceq $oldDll -and $profile.GetValue('IconFile') -ceq $oldDll -and $arp.GetValue('DisplayVersion') -ceq '10.5.18') 'Original registration did not verify'
         "PASS $failureName / $mode"
     }finally{if([IO.Directory]::Exists($area)){[IO.Directory]::Delete($area,$true)}}
 }

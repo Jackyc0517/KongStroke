@@ -1,13 +1,13 @@
-# 港筆 KongStroke 10.5.18｜Windows 11 x64
+# 港筆 KongStroke 10.5.21｜Windows 11 x64
 
-港筆是離線的粵語筆劃輸入法，鍵位 `UIOJKL`（可反轉成 `JKLUIO`），全碼選字，不需要小狼毫、Rime 或 PIME。整個安裝與使用過程都在本機完成，沒有任何上傳或遙測。
+港筆是離線的粵語筆劃輸入法，鍵位 `UIOJKL`（可反轉成 `JKLUIO`），全碼選字，不需要小狼毫、Rime 或 PIME。安裝及輸入都可以完全離線，沒有遙測。
 
 安裝精靈未作數碼簽署。請只使用你信任的原始檔案，並以 SHA-256 核對下載檔；安裝需要你自己的 Windows 管理員帳戶確認 UAC。
 
 ## 安裝與移除
 
-- 全新安裝：`KongStroke-Setup-v10.5.18-Win11-x64.exe`。如已有支援的舊版，請用下列更新程式保留偏好。若已卸載而仍有檔案等候清理，須先重新啟動電腦。
-- 升級：已安裝 10.5.9 至 10.5.17 的電腦可執行 `KongStroke-Update-v10.5.18-Win11-x64.exe`，不用先卸載，也不用重新啟動 Windows。
+- 直接開啟 `KongStroke-Setup-v10.5.21-Win11-x64.exe`。未安裝港筆的電腦會進行全新安裝；已安裝受支援的 10.5.9–10.5.20 圖形版會原地升級並保留設定，不用先卸載或重新開機。
+- 若先前已卸載，但 Windows 尚有使用中的檔案等候清理，請先重新啟動電腦。
 - 更新與卸載都要用安裝港筆時的同一個 Windows 帳戶。
 - 卸載：在「設定 → 應用程式 → 已安裝的應用程式」搜尋「港筆 (KongStroke)」並選擇卸載。若仍有港筆檔案被使用，完成頁提供「立即重新啟動」或「稍後重新啟動」，預設稍後；沒有待清理檔案則不要求重啟。
 
@@ -42,4 +42,4 @@
 - Conway／@yawnoc 的 [Conway Stroke Data](https://github.com/stroke-input/stroke-input-data/tree/9cc6aab87b41a7ffe81734520f2ae01a0fc898dc)：`sequence-characters.txt` 採用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)；`ranking-traditional.txt` 和 `characters-simplified.txt` 採用 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。原始檔未改；輸入法過濾簡體專用字、除重並優先排列部分粵字。
 - Adobe [Source Han Sans HC Regular 2.005](https://github.com/adobe-fonts/source-han-sans)：未修改；授權及著作權聲明見 `OFL-SourceHanSans.txt`。不會安裝到 Windows 系統字庫。
 
-外觀偏好與常用字統計只存在本機；沒有輸入記錄、上傳或網絡相依。
+外觀偏好與常用字統計只存在本機。只有手動按「檢查更新」才會查詢 GitHub 的公開版本；不會傳送輸入內容或設定，不會自動下載或安裝。

@@ -3,6 +3,7 @@ Unicode true
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "MUI2.nsh"
+!include "KongStrokeRoute.nsh"
 
 !ifndef PAYLOAD
   !error "Pass -DPAYLOAD=<absolute path to the verified trial artifact directory>"
@@ -13,6 +14,7 @@ Unicode true
 !ifndef DEST
   !error "Pass -DDEST=<absolute path to the output exe>"
 !endif
+!define RELEASE "10.5.21"
 !define APP_BRAND_ICON "../../assets/brand-v2/KongStroke.ico"
 !define MUI_ICON "${APP_BRAND_ICON}"
 !define MUI_UNICON "${APP_BRAND_ICON}"
@@ -27,18 +29,19 @@ CRCCheck force
 BrandingText "港筆 | Windows 11 x64"
 ShowInstDetails show
 ShowUninstDetails show
-VIProductVersion "10.5.18.0"
-VIFileVersion "10.5.18.0"
+VIProductVersion "${RELEASE}.0"
+VIFileVersion "${RELEASE}.0"
 VIAddVersionKey /LANG=1028 "ProductName" "港筆"
 VIAddVersionKey /LANG=1028 "FileDescription" "港筆安裝精靈"
-VIAddVersionKey /LANG=1028 "ProductVersion" "10.5.18"
-VIAddVersionKey /LANG=1028 "FileVersion" "10.5.18"
+VIAddVersionKey /LANG=1028 "ProductVersion" "${RELEASE}"
+VIAddVersionKey /LANG=1028 "FileVersion" "${RELEASE}"
 VIAddVersionKey /LANG=1028 "LegalCopyright" "KongStroke contributors"
 Var Stage
 Var RestartHint
+Var Worker
 
 !define MUI_WELCOMEPAGE_TITLE "歡迎使用港筆"
-!define MUI_WELCOMEPAGE_TEXT "港筆是離線的粵語筆劃輸入法，鍵位 UIOJKL，全碼選字。$\r$\n$\r$\n安裝全程離線：不上傳輸入內容，也不會取代現有鍵盤或預設輸入法。常用字學習只在本機記錄已上屏單字的選字次數，可隨時關閉或清除。$\r$\n$\r$\n按「下一步」繼續。"
+!define MUI_WELCOMEPAGE_TEXT "港筆是離線的粵語筆劃輸入法，鍵位 UIOJKL，全碼選字。$\r$\n$\r$\n本程式會自動選擇全新安裝或原地更新。全程離線：不上傳輸入內容，也不會取代現有鍵盤或預設輸入法。常用字學習只在本機記錄已上屏單字的選字次數，可隨時關閉或清除。$\r$\n$\r$\n按「下一步」繼續。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_HEADER_TEXT "使用條款及私隱"
 !define MUI_PAGE_HEADER_SUBTEXT "請閱讀港筆的安裝條款及本機資料處理說明。"
@@ -48,8 +51,8 @@ Var RestartHint
 !insertmacro MUI_PAGE_LICENSE "Terms-zh-HK.txt"
 Page custom ReadyPage
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TITLE "港筆已安裝"
-!define MUI_FINISHPAGE_TEXT "在工作列右下角的輸入法選單選擇「港筆」。$\r$\n$\r$\n在開始功能表開啟「港筆設定」，可調整候選列及動畫。"
+!define MUI_FINISHPAGE_TITLE "港筆已就緒"
+!define MUI_FINISHPAGE_TEXT "在工作列右下角的輸入法選單選擇「港筆」。$\r$\n$\r$\n在開始功能表開啟「港筆設定」，可調整候選列及動畫。$\r$\n$\r$\n如剛更新而有程式仍使用舊版，請儲存工作後關閉及重開該程式。"
 !define MUI_FINISHPAGE_BUTTON "完成"
 !define MUI_FINISHPAGE_NOREBOOTSUPPORT
 !insertmacro MUI_PAGE_FINISH
@@ -67,7 +70,7 @@ Page custom ReadyPage
 !insertmacro MUI_LANGUAGE "TradChinese"
 
 MiscButtonText "上一步" "下一步" "取消" "關閉"
-InstallButtonText "安裝"
+InstallButtonText "開始"
 UninstallButtonText "卸載"
 
 !macro RequireX64
@@ -80,6 +83,7 @@ UninstallButtonText "卸載"
 Function .onInit
   !insertmacro RequireX64
   StrCpy $Stage ""
+  !insertmacro ReadKongStrokeWorker $Worker
 FunctionEnd
 Function un.onInit
   !insertmacro RequireX64
@@ -87,7 +91,11 @@ Function un.onInit
 FunctionEnd
 
 Function ReadyPage
-  !insertmacro MUI_HEADER_TEXT "準備安裝" "確認後即可將港筆加到 Windows。"
+  ${If} $Worker == "Update.ps1"
+    !insertmacro MUI_HEADER_TEXT "準備更新" "原地更新至 ${RELEASE}，設定會保留。"
+  ${Else}
+    !insertmacro MUI_HEADER_TEXT "準備安裝" "確認後即可將港筆加到 Windows。"
+  ${EndIf}
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
@@ -112,6 +120,8 @@ Function CleanStage
     Delete "$Stage\OFL-SourceHanSans.txt"
     Delete "$Stage\TrialCommon.ps1"
     Delete "$Stage\Install.ps1"
+    Delete "$Stage\Update.ps1"
+    Delete "$Stage\UpdateCore.ps1"
     Delete "$Stage\Uninstall.ps1"
     Delete "$Stage\UninstallHKStroke.exe"
     Delete "$Stage\README.md"
@@ -128,7 +138,14 @@ Function .onInstFailed
   Call CleanStage
 FunctionEnd
 
-Section "安裝港筆"
+Section "安裝或更新港筆"
+  ; Do not silently switch the operation shown to the user if the state changed.
+  !insertmacro ReadKongStrokeWorker $0
+  ${If} $0 != $Worker
+    MessageBox MB_OK|MB_ICONSTOP "港筆的安裝狀態已改變。請關閉並重新開啟此安裝程式。" /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   StrCpy $INSTDIR "$PROGRAMFILES64\HongKongStrokeTrial"
   ; Stage in the ACL-protected native Program Files, not the user's writable Temp.
   ClearErrors
@@ -155,20 +172,27 @@ Section "安裝港筆"
   File "${PAYLOAD}/OFL-SourceHanSans.txt"
   File "${WORKERS}/TrialCommon.ps1"
   File "${WORKERS}/Install.ps1"
+  File "${WORKERS}/Update.ps1"
+  File "${WORKERS}/UpdateCore.ps1"
   File "${WORKERS}/Uninstall.ps1"
   File "${WORKERS}/ProfileIcon.ps1"
   File "${WORKERS}/ProfilePen.ico"
   File "${WORKERS}/ProfileLight.ico"
   File "${APP_BRAND_ICON}"
   File /oname=README.md "README-Wizard.md"
-  ClearErrors
-  WriteUninstaller "$Stage\UninstallHKStroke.exe"
-  ${If} ${Errors}
-    SetErrorLevel 1
-    Abort "無法建立卸載程式。"
+  ${If} $Worker == "Update.ps1"
+    DetailPrint "正在更新港筆，保留輸入法設定…"
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$Stage\Update.ps1" -Release ${RELEASE}'
+  ${Else}
+    ClearErrors
+    WriteUninstaller "$Stage\UninstallHKStroke.exe"
+    ${If} ${Errors}
+      SetErrorLevel 1
+      Abort "無法建立卸載程式。"
+    ${EndIf}
+    DetailPrint "正在註冊輸入法及設定捷徑…"
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$Stage\Install.ps1" -NoPrompt -Wizard'
   ${EndIf}
-  DetailPrint "正在註冊輸入法及設定捷徑…"
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$Stage\Install.ps1" -NoPrompt -Wizard'
   Pop $0
   Pop $1
   Call CleanStage
@@ -179,11 +203,11 @@ Section "安裝港筆"
       Abort
     ${EndIf}
     DetailPrint "$1"
-    MessageBox MB_OK|MB_ICONSTOP "無法安裝港筆。若已裝舊版，請先卸載；請使用自己的系統管理員帳戶。$\r$\n$\r$\n$1" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "未能完成安裝或更新。請使用原本安裝港筆的 Windows 帳戶，並查看下列錯誤。$\r$\n$\r$\n$1" /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
-  DetailPrint "港筆已安裝。"
+  DetailPrint "港筆已就緒。"
 SectionEnd
 
 Section "Uninstall"

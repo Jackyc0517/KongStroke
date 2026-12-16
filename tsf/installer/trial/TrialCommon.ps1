@@ -209,7 +209,7 @@ function Enter-TrialMaintenance {
     $mutex=[Threading.Mutex]::new($false,'Global\KongStrokeTrial-Maintenance-2EDC4144')
     try {
         try{$acquired=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$acquired=$true}
-        if(!$acquired){throw 'Another KongStroke update or uninstall is running.'}
+        if(!$acquired){throw 'Another KongStroke install, update or uninstall is running.'}
         return $mutex
     }catch{$mutex.Dispose();throw}
 }

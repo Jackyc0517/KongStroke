@@ -60,10 +60,10 @@ $setup=Start-Process -FilePath $exe -PassThru
 $w=WaitFor {GetWindow '港筆安裝精靈'} 'No interactive setup wizard'
 Shot $w 'welcome.png'
 ClickButton $w '下一步'
-$null=WaitFor {FindButton $w '安裝'} 'No installation confirmation page'
+$null=WaitFor {FindButton $w '開始'} 'No installation confirmation page'
 Check ((VisibleText $w) -notmatch 'Win\s*\+\s*Space') 'The ready page still advertises the shortcut'
 Shot $w 'ready.png'
-ClickButton $w '安裝'
+ClickButton $w '開始'
 $null=WaitFor {FindButton $w '完成'} 'The GUI did not reach successful completion' 55
 Check ((VisibleText $w) -notmatch 'Win\s*\+\s*Space') 'The finish page still advertises the shortcut'
 Shot $w 'finished.png'
@@ -71,7 +71,7 @@ ClickButton $w '完成'
 Check ($setup.WaitForExit(8000) -and $setup.ExitCode -eq 0) 'Installer did not exit successfully'
 Check ((Test-Path $com) -and (Test-Path $arp) -and (Test-Path $shortcut)) 'Registration, Start menu shortcut or app entry missing'
 $iconPath=Join-Path $root 'KongStroke.ico'
-Check ((Get-ItemPropertyValue -LiteralPath $arp -Name DisplayName) -eq '港筆 (KongStroke)' -and (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion) -eq '10.5.18') 'App name or version mismatch'
+Check ((Get-ItemPropertyValue -LiteralPath $arp -Name DisplayName) -eq '港筆 (KongStroke)' -and (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion) -eq '10.5.21') 'App name or version mismatch'
 $nativeStatus=& (Join-Path $root 'trial-setup.exe') status
 Check ($LASTEXITCODE -eq 0 -and ($nativeStatus -contains 'trial_categories: keyboard=true ui_element=true immersive=true systray=true')) 'TSF compatibility categories or COM interfaces failed readback'
 $link=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)

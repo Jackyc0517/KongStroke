@@ -50,6 +50,58 @@ function Invoke-InstalledShortcutSync([string]$Key,[string]$ScriptDirectory) {
     try{if($process.ExitCode -ne 0){throw "Shortcut synchronization failed (exit $($process.ExitCode))."}}
     finally{$process.Dispose()}
 }
+function Read-KongStrokeInstalledVersion([string]$Directory) {
+    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+    try {
+        $app=$base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HongKongStrokeTrial')
+        if(!$app){return}
+        try {
+            if($app.GetValue('InstallLocation') -ieq $Directory){
+                $value=$app.GetValue('DisplayVersion')
+                if($value -is [string] -and $value -cmatch '\A(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}\z'){return $value}
+            }
+        }finally{$app.Dispose()}
+    }finally{$base.Dispose()}
+}
+function Resolve-KongStrokeRelease([string]$Installed,[string]$Json) {
+    $pattern='(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}'
+    if($Installed -cnotmatch "\A$pattern\z" -or !$Json.TrimStart().StartsWith('{')){throw 'Invalid installed version or release response.'}
+    $data=ConvertFrom-Json -InputObject $Json -ErrorAction Stop
+    $tag=$data.tag_name
+    if($tag -isnot [string] -or $tag -cnotmatch "\Av$pattern\z" -or $data.draft -isnot [bool] -or $data.draft -or $data.prerelease -isnot [bool] -or $data.prerelease){throw 'Not an official stable KongStroke release.'}
+    $remote=$tag.Substring(1)
+    $cmp=([version]$remote).CompareTo([version]$Installed)
+    $state=if($cmp -gt 0){'Available'}elseif($cmp -eq 0){'Current'}else{'LocalNewer'}
+    # Ignore every URL in the response; only the locally validated tag enters this URL.
+    $url=if($cmp -gt 0){'https://github.com/Jackyc0517/KongStroke/releases/tag/'+$tag}
+    [pscustomobject]@{State=$state;Latest=$remote;Url=$url}
+}
+function Start-KongStrokeUpdateRequest {
+    Add-Type -AssemblyName System.Net.Http
+    $handler=[Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect=$false
+    $handler.UseCookies=$false
+    $handler.UseDefaultCredentials=$false
+    # Do not inherit a Windows proxy that could authenticate as the user.
+    $handler.UseProxy=$false
+    $client=[Net.Http.HttpClient]::new($handler,$true)
+    try {
+        $client.Timeout=[timespan]::FromSeconds(8)
+        $client.MaxResponseContentBufferSize=262144
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('KongStroke-UpdateCheck')
+        $client.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
+        $client.DefaultRequestHeaders.Add('X-GitHub-Api-Version','2022-11-28')
+        $task=$client.GetAsync('https://api.github.com/repos/Jackyc0517/KongStroke/releases/latest')
+        [pscustomobject]@{Client=$client;Task=$task}
+    }catch{$client.Dispose();throw}
+}
+function Receive-KongStrokeUpdate($Task,[string]$Installed) {
+    $response=$Task.GetAwaiter().GetResult()
+    try {
+        if([int]$response.StatusCode -ne 200){throw 'GitHub update check failed.'}
+        Resolve-KongStrokeRelease $Installed ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+    }finally{$response.Dispose()}
+}
 function Clear-CommonCharacterData([string]$Key) {
     $mutex=[Threading.Mutex]::new($false,'Local\KongStroke.CommonChars.V1'); $held=$false
     try{
@@ -74,7 +126,81 @@ function Export-AppearancePreview([Windows.Window]$Window,[string]$Destination) 
     $stream=[IO.File]::Open($Destination,[IO.FileMode]::CreateNew)
     try{$encoder.Save($stream)}finally{$stream.Dispose()}
 }
-function New-AppearanceWindow([string]$Key,[string]$AssetDirectory,[scriptblock]$ReadBrand,[scriptblock]$SaveBrand) {
+function Connect-KongStrokeUpdateControls($Window,[string]$Installed,[scriptblock]$BeginUpdate,[scriptblock]$OpenRelease) {
+    if(!$BeginUpdate){$BeginUpdate=${function:Start-KongStrokeUpdateRequest}}
+    if(!$OpenRelease){$OpenRelease={param([string]$Url) Start-Process -FilePath $Url -ErrorAction Stop}}
+    $receive=${function:Receive-KongStrokeUpdate}
+    $check=$Window.FindName('CheckUpdate');$open=$Window.FindName('OpenRelease');$later=$Window.FindName('LaterUpdate')
+    $status=$Window.FindName('UpdateStatus')
+    $Window.FindName('InstalledVersion').Text=if($Installed){"目前版本 $Installed"}else{'未能確認目前版本'}
+    $idle='只會喺你撳掣嗰陣連 GitHub 檢查。'
+    $failed='暫時無法檢查更新。請檢查連線後再試。'
+    $status.Text=$idle
+    $state=[pscustomobject]@{Request=$null;Url=$null}
+    # Check completion on the UI dispatcher; never wait for a pending network task on it.
+    $timer=[Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval=[timespan]::FromMilliseconds(100)
+    $deadline=[Diagnostics.Stopwatch]::new()
+    $dismiss={
+        $state.Url=$null;$open.Visibility='Collapsed';$later.Visibility='Collapsed'
+    }.GetNewClosure()
+    $discard={
+        param($Request)
+        $Request.Client.Dispose()
+        if($Request.Task.Status -eq 'RanToCompletion'){$Request.Task.GetAwaiter().GetResult().Dispose()}
+    }.GetNewClosure()
+    $timer.Add_Tick({
+        $request=$state.Request
+        if(!$request){return}
+        if(!$request.Task.IsCompleted){
+            # DNS can outlast HttpClient.Timeout on Windows. End the UI wait separately.
+            if($deadline.Elapsed.TotalSeconds -lt 8){return}
+            $timer.Stop();$state.Request=$null
+            $status.Text='檢查更新逾時，請稍後再試。';$check.IsEnabled=$true
+            & $discard $request
+            return
+        }
+        $timer.Stop();$state.Request=$null
+        try {
+            $result=& $receive $request.Task $Installed
+            switch($result.State){
+                'Current' {$status.Text="你已使用最新版本（$($result.Latest)）。"}
+                'LocalNewer' {$status.Text="你嘅版本比公開版（$($result.Latest)）新，唔使降級。"}
+                'Available' {
+                    $status.Text="有新版：$($result.Latest)。"
+                    $state.Url=$result.Url;$open.Visibility='Visible';$later.Visibility='Visible'
+                }
+            }
+        }catch{$status.Text=$failed}
+        finally{$request.Client.Dispose();$check.IsEnabled=$true}
+    }.GetNewClosure())
+    $check.Add_Click({
+        if($state.Request){return}
+        & $dismiss
+        if(!$Installed){$status.Text='未能確認目前版本，暫時無法檢查更新。';return}
+        $status.Text='正在檢查更新…';$check.IsEnabled=$false
+        $deadline.Restart()
+        try{$state.Request=& $BeginUpdate;$timer.Start()}
+        catch{$status.Text=$failed;$check.IsEnabled=$true}
+    }.GetNewClosure())
+    $open.Add_Click({
+        if($state.Url){
+            try{& $OpenRelease $state.Url}catch{$status.Text='未能開啟 GitHub，請稍後再試。'}
+        }
+    }.GetNewClosure())
+    $later.Add_Click({& $dismiss;$status.Text=$idle}.GetNewClosure())
+    $Window.Add_Closed({
+        $timer.Stop()
+        $request=$state.Request;$state.Request=$null;$state.Url=$null
+        if($request){& $discard $request}
+    }.GetNewClosure())
+}
+function New-AppearanceWindow([string]$Key,[string]$AssetDirectory,[scriptblock]$ReadBrand,[scriptblock]$SaveBrand,
+    [scriptblock]$BeginUpdate,[scriptblock]$OpenRelease,[string]$UpdateInstalledVersion) {
+    if(!$UpdateInstalledVersion){
+        try{$UpdateInstalledVersion=Read-KongStrokeInstalledVersion $AssetDirectory}
+        catch{$UpdateInstalledVersion=''} # Missing version metadata must not stop Settings from opening.
+    }
     $file=Join-Path $AssetDirectory 'SourceHanSansHC-Regular.otf'
     if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw 'SourceHanSansHC-Regular.otf missing'}
     $uri=[uri]::new($file)
@@ -197,6 +323,20 @@ function New-AppearanceWindow([string]$Key,[string]$AssetDirectory,[scriptblock]
         </StackPanel>
       </Grid>
     </Border>
+    <Border BorderBrush="#FFD9E0E9" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
+      <StackPanel>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock x:Name="InstalledVersion" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <Button x:Name="CheckUpdate" Grid.Column="1" Content="檢查更新" ToolTip="手動連接 GitHub 檢查公開版本，不會下載或安裝。"/>
+        </Grid>
+        <TextBlock x:Name="UpdateStatus" FontSize="12" Foreground="#FF515969" TextWrapping="Wrap" Margin="0,5,0,0"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+          <Button x:Name="LaterUpdate" Content="稍後" Visibility="Collapsed" Margin="0,0,8,0"/>
+          <Button x:Name="OpenRelease" Content="前往 GitHub 下載" Visibility="Collapsed"/>
+        </StackPanel>
+      </StackPanel>
+    </Border>
     <TextBlock x:Name="Status" Text="儲存後，下次顯示候選列就會套用。" Foreground="#FF515969" FontSize="12" Margin="0,12,0,10" TextWrapping="Wrap"/>
     <Grid>
       <Button x:Name="Reset" HorizontalAlignment="Left" Content="還原預設"/>
@@ -209,6 +349,7 @@ function New-AppearanceWindow([string]$Key,[string]$AssetDirectory,[scriptblock]
   </ScrollViewer>
 </Window>
 '@)
+    Connect-KongStrokeUpdateControls $window $UpdateInstalledVersion $BeginUpdate $OpenRelease
     $iconFile=Join-Path $AssetDirectory 'KongStroke.ico'
     if(Test-Path -LiteralPath $iconFile -PathType Leaf){
         $stream=[IO.MemoryStream]::new([IO.File]::ReadAllBytes($iconFile))

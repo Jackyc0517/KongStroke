@@ -41,12 +41,9 @@ AI 寫嘅嘢唔會自動啱，所以呢個項目有自動測試（Rust 單元測
 
 ## 安裝
 
-去 [最新版本](https://github.com/Jackyc0517/KongStroke/releases/latest)，揀啱你嘅 Windows 11 x64 安裝檔：
+去 [最新版本](https://github.com/Jackyc0517/KongStroke/releases/latest) 下載 `KongStroke-Setup` EXE（Windows 11 x64）。同一個檔案可以全新安裝，亦可以原地升級舊版並保留設定，唔使先卸載。
 
-- **第一次裝**：下載檔名有 `KongStroke-Setup` 嘅 EXE。
-- **已經裝咗**：下載檔名有 `KongStroke-Update` 嘅 EXE。支援嘅舊版本會喺發佈說明列明，唔使先卸載，設定亦會保留。
-
-發佈頁有兩個檔案各自嘅 SHA-256。安裝或更新時要確認 UAC；更新同卸載請用返原本安裝港筆嗰個 Windows 管理員帳戶。
+發佈頁有安裝檔嘅 SHA-256。安裝或更新時要確認 UAC；更新同卸載請用返原本安裝港筆嗰個 Windows 管理員帳戶。
 
 裝完喺工作列右下角揀「港筆」，設定就喺開始功能表入面（搵「港筆設定」）。
 
@@ -67,7 +64,7 @@ AI 寫嘅嘢唔會自動啱，所以呢個項目有自動測試（Rust 單元測
 
 ## 設定
 
-「港筆設定」可以改候選列嘅樣、毛玻璃效果、動畫、筆劃鍵位、中英文切換鍵、工作列圖示同常用字學習。
+「港筆設定」可以改候選列嘅樣、毛玻璃效果、動畫、筆劃鍵位、中英文切換鍵、工作列圖示同常用字學習。想知有冇新版，可以撳「檢查更新」；有新版時先由你揀去唔去 GitHub 下載。
 
 - **中英文切換鍵**：預設閂咗。可以揀單撳左 Shift、單撳右 Shift，或者左 Alt＋反引號。要單撳完放手先會切換，唔會影響你打大階。
 - **工作列圖示**：可以揀深藍鍵帽、淺色鍵帽，或者單字「筆」。呢個同「中／英」模式顯示係分開嘅兩樣嘢。改圖示要管理員確認；如果 Windows 冇即刻更新，試吓切去第二個輸入法再切返，或者登出 Windows 再登入就得，唔使開機。
@@ -75,7 +72,7 @@ AI 寫嘅嘢唔會自動啱，所以呢個項目有自動測試（Rust 單元測
 
 ## 私隱
 
-港筆冇任何上網功能，亦冇遙測。
+打字同安裝都唔需要上網，港筆冇遙測。只有喺設定撳「檢查更新」先會查 GitHub 公開版本，唔會傳輸入內容或設定，唔會自動下載或安裝。
 
 常用字學習**預設開啟**：只會喺你部機保存「邊啲單字你揀過、揀咗幾多次」，用嚟將你常用嘅字排前啲。佢唔會保存你打過嘅按鍵、成句嘢、時間或者用緊邊個程式；密碼欄、唯讀欄位呢啲敏感地方亦唔會學。
 
@@ -113,7 +110,7 @@ cargo test --manifest-path Cargo.toml --lib
 
 # TSF 輸入法
 export RUSTFLAGS='-C linker=rust-lld -C link-self-contained=yes'
-cargo build --manifest-path tsf/Cargo.toml --release --features trial --lib --bin trial-setup
+cargo build --manifest-path tsf/Cargo.toml --release --features trial --lib --bin trial-setup --bin KongStrokeSettings
 
 # 安裝程式（NSIS）
 makensis -WX -V3 \
